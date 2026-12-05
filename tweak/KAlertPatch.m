@@ -18,6 +18,8 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <CoreLocation/CoreLocation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
@@ -140,6 +142,43 @@ static void kp_install(Class c) {
     KP_LOG(@"installed on %s", class_getName(c));
 }
 
+/* ============ 主动拉起定位授权 ============
+ * 主二进制里 requestWhenInUseAuthorization 的引用数为 0 —— 游戏只查
+ * authorizationStatus，从不主动申请权限。而「选择约战城市」必须拿到定位，
+ * 状态停在 notDetermined 时城市列表恒为空，表现就是进不去城市。
+ * 这里由插件代它申请一次；用户点「允许」后状态变 authorized，城市功能恢复。
+ */
+static CLLocationManager *gLocMgr = nil;
+static BOOL gLocAsked = NO;
+
+static void kp_askLocation(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gLocAsked) return;
+        gLocAsked = YES;
+
+        if (!gLocMgr) gLocMgr = [[CLLocationManager alloc] init];
+
+        CLAuthorizationStatus st = kCLAuthorizationStatusNotDetermined;
+        if ([CLLocationManager respondsToSelector:@selector(authorizationStatus)]) {
+            st = [CLLocationManager authorizationStatus];
+        }
+        KP_LOG(@"location authorizationStatus = %d", (int)st);
+
+        if (st == kCLAuthorizationStatusNotDetermined) {
+            if ([gLocMgr respondsToSelector:@selector(requestWhenInUseAuthorization)]) {
+                [gLocMgr requestWhenInUseAuthorization];
+                KP_LOG(@"requested WhenInUse authorization");
+            }
+        } else if (st == kCLAuthorizationStatusAuthorizedWhenInUse ||
+                   st == kCLAuthorizationStatusAuthorizedAlways) {
+            [gLocMgr startUpdatingLocation];
+            KP_LOG(@"already authorized, startUpdatingLocation");
+        } else {
+            KP_LOG(@"location denied/restricted, user must enable in Settings");
+        }
+    });
+}
+
 /* ============ 加载器 ============ */
 @interface KAlertPatchLoader : NSObject @end
 @implementation KAlertPatchLoader
@@ -159,6 +198,24 @@ static void kp_install(Class c) {
                 KP_LOG(@"KAlertRemoteConfig not found after 10s");
             });
         }
+
+        /* App 进入前台后再申请定位权限，避免在启动早期弹框被系统吞掉 */
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                kp_askLocation();
+            });
+        }];
+
+        /* 兜底：即使通知没来，启动 5 秒后也尝试一次 */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            kp_askLocation();
+        });
     }
 }
 @end

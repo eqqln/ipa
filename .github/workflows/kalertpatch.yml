@@ -32,6 +32,8 @@ jobs:
             -fobjc-arc \
             -O2 \
             -framework Foundation \
+            -framework UIKit \
+            -framework CoreLocation \
             tweak/KAlertPatch.m \
             -o out/KAlertPatch.dylib
           file out/KAlertPatch.dylib
@@ -60,6 +62,8 @@ jobs:
           print('size', len(b))
           print('deps', libs)
           assert any('Foundation' in x for x in libs), 'missing Foundation'
+          assert any('CoreLocation' in x for x in libs), 'missing CoreLocation'
+          assert any('UIKit' in x for x in libs), 'missing UIKit'
           print('OK')
           PY
 
