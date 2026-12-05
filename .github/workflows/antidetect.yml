@@ -1,0 +1,75 @@
+name: 编译 AntiDetect
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tweak/AntiDetect.m'
+      - '.github/workflows/antidetect.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示工具链
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 编译 AntiDetect.dylib
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p out
+          clang -dynamiclib \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=15.0 \
+            -fobjc-arc \
+            -O2 \
+            -framework Foundation \
+            -framework UIKit \
+            tweak/AntiDetect.m \
+            -o out/AntiDetect.dylib
+          file out/AntiDetect.dylib
+          otool -L out/AntiDetect.dylib
+
+      - name: ad-hoc 签名
+        run: codesign -f -s - out/AntiDetect.dylib && codesign -dv out/AntiDetect.dylib 2>&1 | head -5
+
+      - name: 校验 Mach-O 与关键符号
+        run: |
+          set -e
+          python3 - <<'PY'
+          import struct
+          b = open('out/AntiDetect.dylib','rb').read()
+          magic = struct.unpack_from('<I', b, 0)[0]
+          assert magic == 0xfeedfacf, hex(magic)
+          ncmds = struct.unpack_from('<I', b, 16)[0]
+          off = 32
+          libs = []
+          for _ in range(ncmds):
+              cmd, size = struct.unpack_from('<II', b, off)
+              if cmd in (0xC, 0xD, 0x80000018):
+                  no = struct.unpack_from('<I', b, off+8)[0]
+                  libs.append(b[off+no:off+size].split(b'\0')[0].decode())
+              off += size
+          print('size', len(b))
+          print('deps', libs)
+          assert any('Foundation' in x for x in libs), 'missing Foundation'
+          for s in (b'_dyld_get_image_vmaddr_slide', b'_dyld_image_count',
+                    b'vm_protect', b'AntiDetect'):
+              assert s in b, 'missing '+s.decode()
+          print('OK')
+          PY
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: AntiDetect
+          path: out/AntiDetect.dylib
+          if-no-files-found: error
