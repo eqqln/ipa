@@ -48,6 +48,10 @@ static BOOL kp_NO (id s, SEL c) { return NO;  }
 static BOOL kp_YES(id s, SEL c) { return YES; }
 static id   kp_nil(id s, SEL c) { return nil; }
 
+/* licenseExpiresAt 是 double（NSTimeInterval），不能用 id/nil 接管：
+ * 返回 0 会被判为「早已过期」。这里给 2100-01-01，等于永久授权。 */
+static double kp_farFuture(id s, SEL c) { return 4102444800.0; }
+
 /* ============ 强制 setter ============ */
 static void kp_setTrialExpired(id s, SEL c, BOOL v) {
     if (o_setTrialExpired) o_setTrialExpired(s, c, NO);
@@ -121,7 +125,7 @@ static void kp_install(Class c) {
     kp_hook(c, "featureGateReason",   (IMP)kp_nil, NULL);
     kp_hook(c, "trialEndAction",      (IMP)kp_nil, NULL);
     kp_hook(c, "verificationFailureAction", (IMP)kp_nil, NULL);
-    kp_hook(c, "licenseExpiresAt",    (IMP)kp_nil, NULL);
+    kp_hook(c, "licenseExpiresAt",    (IMP)kp_farFuture, NULL);
 
     /* --- 写入侧：任何写入都被改写成放行值 --- */
     kp_hook(c, "setTrialExpired:",        (IMP)kp_setTrialExpired,      (IMP *)&o_setTrialExpired);
@@ -133,8 +137,9 @@ static void kp_install(Class c) {
     kp_hook(c, "setEnable:",              (IMP)kp_setEnable,            (IMP *)&o_setEnable);
     kp_hook(c, "setFeatureGateReason:",   (IMP)kp_setGateReason,        (IMP *)&o_setGateReason);
     kp_hook(c, "setTrialEndAction:",      (IMP)kp_setTrialEndAction,    (IMP *)&o_setTrialEndAction);
-    kp_hook(c, "setLicenseExpiresAt:",    (IMP)kp_setLicenseExpiresAt,  (IMP *)&o_setLicenseExpiresAt);
     kp_hook(c, "setVerificationFailureAction:", (IMP)kp_setFailAction,  (IMP *)&o_setFailAction);
+    /* setLicenseExpiresAt: 的参数是 double，签名不匹配会写坏栈，故不做写入侧接管，
+     * 由 licenseExpiresAt 的 getter 恒返回 4102444800.0 覆盖。 */
 
     /* --- 整段校验直接跳过，不联网、不判时间 --- */
     kp_hook(c, "verifyFeatureAuthorization:", (IMP)kp_verify, NULL);
