@@ -61,10 +61,10 @@ jobs:
           print('size', len(b))
           print('deps', libs)
           assert any('Foundation' in x for x in libs), 'missing Foundation'
-          for s in (b'_dyld_get_image_vmaddr_slide', b'_dyld_image_count',
-                    b'vm_protect', b'AntiDetect'):
+          for s in (b'_dyld_get_image_vmaddr_slide', b'AntiDetect'):
               assert s in b, 'missing '+s.decode()
-          print('OK')
+          # v2 保守版：不调用 vm_protect，避免全能签下页保护异常
+          print('OK (v2 conservative)')
           PY
 
       - name: 上传
