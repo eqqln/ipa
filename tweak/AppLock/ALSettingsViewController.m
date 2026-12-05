@@ -185,10 +185,11 @@
     ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeChange];
     v.modalPresentationStyle = UIModalPresentationFullScreen;
     __weak typeof(self) ws = self;
+    __weak ALLockViewController *wv = v;
     v.onSuccess = ^{
-        [v dismissViewControllerAnimated:YES completion:^{ [ws.table reloadData]; }];
+        [wv dismissViewControllerAnimated:YES completion:^{ [ws.table reloadData]; }];
     };
-    v.onCancel = ^{ [v dismissViewControllerAnimated:YES completion:nil]; };
+    v.onCancel = ^{ [wv dismissViewControllerAnimated:YES completion:nil]; };
     [self presentViewController:v animated:YES completion:nil];
 }
 
@@ -218,8 +219,9 @@
     ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeSetup];
     v.modalPresentationStyle = UIModalPresentationFullScreen;
     __weak typeof(self) ws = self;
+    __weak ALLockViewController *wv = v;
     v.onSuccess = ^{
-        [v dismissViewControllerAnimated:YES completion:^{ [ws.table reloadData]; }];
+        [wv dismissViewControllerAnimated:YES completion:^{ [ws.table reloadData]; }];
     };
     [self presentViewController:v animated:YES completion:nil];
 }

@@ -555,12 +555,14 @@
     [h impactOccurred];
     /* 先校验身份，再进设置 */
     ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeVerifyOnly];
+    __weak ALLockViewController *wv = v;
+    __weak typeof(self) ws = self;
     v.onSuccess = ^{
-        [v dismissViewControllerAnimated:YES completion:^{
-            if (self.onRequestSettings) self.onRequestSettings();
+        [wv dismissViewControllerAnimated:YES completion:^{
+            if (ws.onRequestSettings) ws.onRequestSettings();
         }];
     };
-    v.onCancel = ^{ [v dismissViewControllerAnimated:YES completion:nil]; };
+    v.onCancel = ^{ [wv dismissViewControllerAnimated:YES completion:nil]; };
     v.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:v animated:YES completion:nil];
 }

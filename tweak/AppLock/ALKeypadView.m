@@ -44,7 +44,7 @@
 
 - (void)applyTint {
     UIColor *t = self.tint ?: [UIColor whiteColor];
-    for (UIButton *b in self._keys) {
+    for (UIButton *b in _keys) {
         [b setTitleColor:t forState:UIControlStateNormal];
         b.backgroundColor = [t colorWithAlphaComponent:0.10];
         b.layer.borderColor = [t colorWithAlphaComponent:0.22].CGColor;
@@ -61,7 +61,7 @@
 
 - (void)setShowClear:(BOOL)showClear {
     _showClear = showClear;
-    UIButton *clear = self._keys[9];
+    UIButton *clear = _keys[9];
     clear.hidden = !showClear;
     [clear setTitle:(showClear ? @"清空" : @"") forState:UIControlStateNormal];
 }
@@ -79,9 +79,9 @@
     CGFloat ox = (W - gridW) / 2.0;
     CGFloat oy = (H - gridH) / 2.0;
 
-    for (NSInteger i = 0; i < (NSInteger)self._keys.count; i++) {
+    for (NSInteger i = 0; i < (NSInteger)_keys.count; i++) {
         NSInteger row = i / 3, col = i % 3;
-        UIButton *b = self._keys[i];
+        UIButton *b = _keys[i];
         b.frame = CGRectMake(ox + col * (d + gapX),
                              oy + row * (d + gapY),
                              d, d);
