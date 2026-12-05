@@ -1,0 +1,93 @@
+name: 编译 AppLock
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tweak/AppLock/**'
+      - '.github/workflows/applock.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示工具链
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 编译 AppLock.dylib
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p out
+          clang -dynamiclib \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=13.0 \
+            -fobjc-arc \
+            -O2 \
+            -Wall \
+            -Wno-unused-parameter \
+            -framework Foundation \
+            -framework UIKit \
+            -framework QuartzCore \
+            -framework Security \
+            -framework LocalAuthentication \
+            -framework AudioToolbox \
+            tweak/AppLock/ALStore.m \
+            tweak/AppLock/ALBiometric.m \
+            tweak/AppLock/ALPasscodeView.m \
+            tweak/AppLock/ALKeypadView.m \
+            tweak/AppLock/ALLockViewController.m \
+            tweak/AppLock/ALSettingsViewController.m \
+            tweak/AppLock/ALLockManager.m \
+            tweak/AppLock/AppLock.m \
+            -o out/AppLock.dylib
+          ls -l out/AppLock.dylib
+          file out/AppLock.dylib
+          otool -L out/AppLock.dylib
+
+      - name: ad-hoc 签名
+        run: |
+          codesign -f -s - out/AppLock.dylib
+          codesign -dv out/AppLock.dylib 2>&1 | head -6
+
+      - name: 校验 Mach-O
+        run: |
+          set -e
+          python3 - <<'PY'
+          import struct
+          b = open('out/AppLock.dylib','rb').read()
+          magic = struct.unpack_from('<I', b, 0)[0]
+          assert magic == 0xfeedfacf, hex(magic)
+          ncmds = struct.unpack_from('<I', b, 16)[0]
+          off = 32
+          libs = []
+          for _ in range(ncmds):
+              cmd, size = struct.unpack_from('<II', b, off)
+              if cmd in (0xC, 0xD, 0x80000018):
+                  no = struct.unpack_from('<I', b, off+8)[0]
+                  libs.append(b[off+no:off+size].split(b'\0')[0].decode())
+              off += size
+          print('size', len(b))
+          for l in libs: print('  dep', l)
+          for need in ('Foundation', 'UIKit', 'QuartzCore', 'Security', 'LocalAuthentication', 'AudioToolbox'):
+              assert any(need in x for x in libs), 'missing ' + need
+          # 关键符号
+          for sym in (b'ALLockManager', b'ALStore', b'ALPasscodeView', b'ALKeypadView',
+                      b'ALLockViewController', b'ALSettingsViewController', b'ALBiometric'):
+              assert sym in b, 'missing class ' + sym.decode()
+          print('OK')
+          PY
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppLock
+          path: out/AppLock.dylib
+          if-no-files-found: error

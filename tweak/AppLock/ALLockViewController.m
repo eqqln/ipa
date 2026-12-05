@@ -1,0 +1,530 @@
+//
+//  ALLockViewController.m
+//
+
+#import "ALLockViewController.h"
+#import "ALPasscodeView.h"
+#import "ALKeypadView.h"
+#import "ALStore.h"
+#import "ALBiometric.h"
+
+@interface ALLockViewController ()
+
+@property (nonatomic, strong) UIVisualEffectView *blur;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) ALPasscodeView *dots;
+@property (nonatomic, strong) ALKeypadView *keypad;
+@property (nonatomic, strong) UIButton *bioButton;
+@property (nonatomic, strong) UILabel *hintLabel;
+
+@property (nonatomic, strong) NSMutableString *entered;
+@property (nonatomic, strong) NSString *pendingFirstPass;
+@property (nonatomic, assign) NSInteger stage;          /* setup: 0 输入 1 确认 */
+@property (nonatomic, strong) NSTimer *countdownTimer;
+@property (nonatomic, assign) BOOL busy;
+
+@end
+
+@implementation ALLockViewController
+
+- (instancetype)initWithMode:(ALLockMode)mode {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _mode = mode;
+        _entered = [NSMutableString string];
+        _stage = 0;
+    }
+    return self;
+}
+
+- (BOOL)prefersStatusBarHidden { return YES; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self buildUI];
+    [self refreshForMode];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self startCountdownIfNeeded];
+    if (self.mode == ALLockModeUnlock && [ALStore shared].bioEnabled && [ALBiometric available]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self tapBio]; });
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.countdownTimer invalidate];
+    self.countdownTimer = nil;
+}
+
+#pragma mark - UI
+
+- (UIColor *)accent { return [[ALStore shared] accentColor]; }
+
+- (BOOL)isLightTheme {
+    NSInteger t = [[ALStore shared] theme];
+    if (t == 1) return YES;
+    if (t == 0) return NO;
+    if (@available(iOS 13.0, *)) {
+        return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+    }
+    return NO;
+}
+
+- (UIColor *)primaryText  { return [self isLightTheme] ? [UIColor colorWithWhite:0.10 alpha:1] : [UIColor whiteColor]; }
+- (UIColor *)secondText   { return [self isLightTheme] ? [UIColor colorWithWhite:0.38 alpha:1] : [UIColor colorWithWhite:1.0 alpha:0.55]; }
+
+- (void)buildUI {
+    self.view.backgroundColor = [self isLightTheme] ? [UIColor whiteColor] : [UIColor blackColor];
+
+    /* 背景渐变 */
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = [UIScreen mainScreen].bounds;
+    if ([self isLightTheme]) {
+        g.colors = @[(__bridge id)[UIColor colorWithWhite:0.98 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithWhite:0.90 alpha:1].CGColor];
+    } else {
+        g.colors = @[(__bridge id)[UIColor colorWithRed:0.05 green:0.06 blue:0.10 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithRed:0.01 green:0.01 blue:0.03 alpha:1].CGColor];
+    }
+    g.startPoint = CGPointMake(0.5, 0);
+    g.endPoint   = CGPointMake(0.5, 1);
+    [self.view.layer addSublayer:g];
+
+    /* 图标 */
+    UIImage *icon = nil;
+    if (@available(iOS 13.0, *)) {
+        icon = [UIImage systemImageNamed:@"lock.shield.fill"];
+    }
+    self.iconView = [[UIImageView alloc] initWithImage:icon];
+    self.iconView.tintColor = [self accent];
+    self.iconView.contentMode = UIViewContentModeScaleAspectFit;
+    [self.view addSubview:self.iconView];
+
+    /* 标题（长按 3 秒进设置） */
+    self.titleLabel = [[UILabel alloc] init];
+    self.titleLabel.textAlignment = NSTextAlignmentCenter;
+    self.titleLabel.font = [UIFont systemFontOfSize:23 weight:UIFontWeightSemibold];
+    self.titleLabel.textColor = [self primaryText];
+    self.titleLabel.userInteractionEnabled = YES;
+    UILongPressGestureRecognizer *lp =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressTitle:)];
+    lp.minimumPressDuration = 3.0;
+    [self.titleLabel addGestureRecognizer:lp];
+    [self.view addSubview:self.titleLabel];
+
+    /* 副标题 */
+    self.subtitleLabel = [[UILabel alloc] init];
+    self.subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    self.subtitleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+    self.subtitleLabel.textColor = [self secondText];
+    self.subtitleLabel.numberOfLines = 0;
+    [self.view addSubview:self.subtitleLabel];
+
+    /* 圆点 */
+    self.dots = [[ALPasscodeView alloc] initWithFrame:CGRectZero];
+    self.dots.tint = [self primaryText];
+    [self.view addSubview:self.dots];
+
+    /* 提示（错误信息） */
+    self.hintLabel = [[UILabel alloc] init];
+    self.hintLabel.textAlignment = NSTextAlignmentCenter;
+    self.hintLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.hintLabel.textColor = [UIColor colorWithRed:0.95 green:0.32 blue:0.34 alpha:1];
+    self.hintLabel.numberOfLines = 0;
+    self.hintLabel.alpha = 0;
+    [self.view addSubview:self.hintLabel];
+
+    /* 键盘 */
+    self.keypad = [[ALKeypadView alloc] initWithFrame:CGRectZero];
+    self.keypad.tint = [self primaryText];
+    __weak typeof(self) ws = self;
+    self.keypad.onDigit  = ^(NSString *d) { [ws appendDigit:d]; };
+    self.keypad.onDelete = ^{ [ws deleteDigit]; };
+    self.keypad.onClear  = ^{ [ws clearAll]; };
+    [self.view addSubview:self.keypad];
+
+    /* 生物识别按钮 */
+    self.bioButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.bioButton setTitleColor:[self accent] forState:UIControlStateNormal];
+    self.bioButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    [self.bioButton addTarget:self action:@selector(tapBio) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.bioButton];
+
+    [self installConstraints];
+}
+
+- (void)installConstraints {
+    for (UIView *v in @[self.iconView, self.titleLabel, self.subtitleLabel,
+                        self.dots, self.hintLabel, self.keypad, self.bioButton]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+    }
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.iconView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.iconView.topAnchor constraintEqualToAnchor:safe.topAnchor constant:44],
+        [self.iconView.widthAnchor constraintEqualToConstant:52],
+        [self.iconView.heightAnchor constraintEqualToConstant:52],
+
+        [self.titleLabel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.titleLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:18],
+
+        [self.subtitleLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:32],
+        [self.subtitleLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-32],
+        [self.subtitleLabel.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor constant:8],
+
+        [self.dots.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],
+        [self.dots.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],
+        [self.dots.topAnchor constraintEqualToAnchor:self.subtitleLabel.bottomAnchor constant:34],
+        [self.dots.heightAnchor constraintEqualToConstant:30],
+
+        [self.hintLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:32],
+        [self.hintLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-32],
+        [self.hintLabel.topAnchor constraintEqualToAnchor:self.dots.bottomAnchor constant:10],
+
+        [self.bioButton.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.bioButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+        [self.bioButton.heightAnchor constraintEqualToConstant:34],
+
+        [self.keypad.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
+        [self.keypad.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
+        [self.keypad.bottomAnchor constraintEqualToAnchor:self.bioButton.topAnchor constant:-8],
+        [self.keypad.topAnchor constraintGreaterThanOrEqualToAnchor:self.hintLabel.bottomAnchor constant:12],
+        [self.keypad.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:0.44],
+    ]];
+}
+
+#pragma mark - 模式
+
+- (void)refreshForMode {
+    ALStore *st = [ALStore shared];
+    switch (self.mode) {
+        case ALLockModeUnlock:
+            self.titleLabel.text = @"应用已锁定";
+            self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+            break;
+        case ALLockModeSetup:
+            self.titleLabel.text = @"设置应用密码";
+            self.subtitleLabel.text = [NSString stringWithFormat:@"请设置 %ld 位数字密码", (long)[st passLength]];
+            break;
+        case ALLockModeChange:
+            self.titleLabel.text = @"修改密码";
+            self.subtitleLabel.text = @"请先输入当前密码";
+            break;
+        case ALLockModeVerifyOnly:
+            self.titleLabel.text = @"验证身份";
+            self.subtitleLabel.text = @"请输入当前密码";
+            break;
+    }
+    [self.dots rebuildWithLength:[st passLength]];
+    [self.entered setString:@""];
+    [self.dots setFilledCount:0 animated:NO];
+    [self updateBioButton];
+    [self updateLockState];
+}
+
+- (void)updateBioButton {
+    BOOL show = (self.mode == ALLockModeUnlock) && [ALStore shared].bioEnabled && [ALBiometric available];
+    self.bioButton.hidden = !show;
+    if (show) {
+        [self.bioButton setTitle:[NSString stringWithFormat:@"使用%@解锁", [ALBiometric biometryName]]
+                        forState:UIControlStateNormal];
+    }
+}
+
+#pragma mark - 锁定状态
+
+- (void)updateLockState {
+    ALStore *st = [ALStore shared];
+    double rem = [st remainingLockSeconds];
+    if (rem > 0) {
+        self.keypad.userInteractionEnabled = NO;
+        self.keypad.alpha = 0.35;
+        self.bioButton.enabled = NO;
+        self.subtitleLabel.text = [NSString stringWithFormat:@"已锁定，%@后可重试", ALFormatDuration(rem)];
+        [self showHint:[NSString stringWithFormat:@"连续输错 %ld 次", (long)[st failCount]] persist:YES];
+    } else {
+        self.keypad.userInteractionEnabled = YES;
+        self.keypad.alpha = 1.0;
+        self.bioButton.enabled = YES;
+        if (self.mode == ALLockModeUnlock) {
+            self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+        }
+    }
+}
+
+- (void)startCountdownIfNeeded {
+    [self.countdownTimer invalidate];
+    if ([[ALStore shared] remainingLockSeconds] <= 0) return;
+    __weak typeof(self) ws = self;
+    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        [ws updateLockState];
+        if ([[ALStore shared] remainingLockSeconds] <= 0) {
+            [t invalidate];
+            ws.countdownTimer = nil;
+            [ws hideHint];
+        }
+    }];
+}
+
+#pragma mark - 输入
+
+- (void)appendDigit:(NSString *)d {
+    if (self.busy) return;
+    if ([[ALStore shared] remainingLockSeconds] > 0) return;
+    if (self.entered.length >= (NSUInteger)[[ALStore shared] passLength]) return;
+    [self.entered appendString:d];
+    [self.dots setFilledCount:self.entered.length animated:YES];
+    [self hideHint];
+    if (self.entered.length == (NSUInteger)[[ALStore shared] passLength]) {
+        self.busy = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self submit]; });
+    }
+}
+
+- (void)deleteDigit {
+    if (self.busy || self.entered.length == 0) return;
+    [self.entered deleteCharactersInRange:NSMakeRange(self.entered.length - 1, 1)];
+    [self.dots setFilledCount:self.entered.length animated:YES];
+    [self hideHint];
+}
+
+- (void)clearAll {
+    if (self.busy) return;
+    [self.entered setString:@""];
+    [self.dots setFilledCount:0 animated:YES];
+    [self hideHint];
+}
+
+#pragma mark - 提交
+
+- (void)submit {
+    NSString *code = [self.entered copy];
+    ALStore *st = [ALStore shared];
+
+    switch (self.mode) {
+        case ALLockModeUnlock: {
+            if ([st verifyPasscode:code]) {
+                [st setFailCount:0];
+                [st setLockUntil:0];
+                [st audit:@"解锁成功" detail:@"数字密码"];
+                [self succeed];
+            } else {
+                [self failWithCode:code reason:@"密码错误"];
+            }
+            break;
+        }
+        case ALLockModeVerifyOnly: {
+            if ([st verifyPasscode:code]) {
+                [st audit:@"身份验证" detail:@"通过"];
+                [self succeed];
+            } else {
+                [self failWithCode:code reason:@"密码错误"];
+            }
+            break;
+        }
+        case ALLockModeChange: {
+            if (self.stage == 0) {
+                if ([st verifyPasscode:code]) {
+                    self.stage = 1;
+                    self.subtitleLabel.text = [NSString stringWithFormat:@"请设置新的 %ld 位密码", (long)[st passLength]];
+                    [self resetInput];
+                } else {
+                    [self failWithCode:code reason:@"当前密码错误"];
+                }
+            } else if (self.stage == 1) {
+                if (![self isStrongEnough:code]) {
+                    [self rejectWeak:code];
+                } else {
+                    self.pendingFirstPass = code;
+                    self.stage = 2;
+                    self.subtitleLabel.text = @"请再次输入新密码";
+                    [self resetInput];
+                }
+            } else {
+                if ([code isEqualToString:self.pendingFirstPass]) {
+                    [st setPasscode:code];
+                    [st setFailCount:0];
+                    [st audit:@"修改密码" detail:@"成功"];
+                    [self succeed];
+                } else {
+                    self.stage = 1;
+                    self.pendingFirstPass = nil;
+                    self.subtitleLabel.text = @"两次输入不一致，请重新设置新密码";
+                    [self failWithCode:code reason:@"两次输入不一致"];
+                }
+            }
+            break;
+        }
+        case ALLockModeSetup: {
+            if (self.stage == 0) {
+                if (![self isStrongEnough:code]) {
+                    [self rejectWeak:code];
+                } else {
+                    self.pendingFirstPass = code;
+                    self.stage = 1;
+                    self.subtitleLabel.text = @"请再次输入确认";
+                    [self resetInput];
+                }
+            } else {
+                if ([code isEqualToString:self.pendingFirstPass]) {
+                    [st setPasscode:code];
+                    [st markInited];
+                    [st setFailCount:0];
+                    [st audit:@"首次设密" detail:@"成功"];
+                    [self succeed];
+                } else {
+                    self.stage = 0;
+                    self.pendingFirstPass = nil;
+                    self.subtitleLabel.text = [NSString stringWithFormat:@"两次输入不一致，请重新设置 %ld 位密码", (long)[st passLength]];
+                    [self failWithCode:code reason:@"两次输入不一致"];
+                }
+            }
+            break;
+        }
+    }
+}
+
+- (void)succeed {
+    self.busy = NO;
+    UINotificationFeedbackGenerator *h = [[UINotificationFeedbackGenerator alloc] init];
+    [h notificationOccurred:UINotificationFeedbackTypeSuccess];
+    [self.dots setTint:[UIColor colorWithRed:0.20 green:0.78 blue:0.45 alpha:1.0]];
+    if (self.onSuccess) self.onSuccess();
+}
+
+- (void)failWithCode:(NSString *)code reason:(NSString *)reason {
+    self.busy = NO;
+    ALStore *st = [ALStore shared];
+    if (self.mode == ALLockModeUnlock || self.mode == ALLockModeVerifyOnly) {
+        NSInteger fails = [st failCount] + 1;
+        [st setFailCount:fails];
+        double backoff = ALBackoffSeconds(fails);
+        if (backoff > 0) {
+            [st setLockUntil:[[NSDate date] timeIntervalSince1970] + backoff];
+        }
+        [st audit:@"解锁失败" detail:[NSString stringWithFormat:@"%@ · 第 %ld 次 · 锁 %@",
+                                    reason, (long)fails, ALFormatDuration(backoff)]];
+    } else {
+        [st audit:@"输入错误" detail:reason];
+    }
+    [self.dots shake];
+    [self.dots flashError];
+    [self.entered setString:@""];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self.dots setFilledCount:0 animated:NO];
+        self.busy = NO;
+        [self updateLockState];
+    });
+    [self showHint:reason persist:NO];
+}
+
+- (void)resetInput {
+    self.busy = NO;
+    [self.entered setString:@""];
+    [self.dots setFilledCount:0 animated:NO];
+    [self hideHint];
+}
+
+#pragma mark - 强度
+
+- (BOOL)isStrongEnough:(NSString *)code {
+    if (code.length != (NSUInteger)[[ALStore shared] passLength]) return NO;
+    /* 全相同 */
+    NSMutableSet *uniq = [NSMutableSet setWithCapacity:code.length];
+    for (NSUInteger i = 0; i < code.length; i++) {
+        [uniq addObject:[code substringWithRange:NSMakeRange(i, 1)]];
+    }
+    if (uniq.count == 1) return NO;
+    /* 顺子（含倒序） */
+    BOOL asc = YES, desc = YES;
+    for (NSUInteger i = 1; i < code.length; i++) {
+        int a = [code characterAtIndex:i - 1] - '0';
+        int b = [code characterAtIndex:i] - '0';
+        if (b != a + 1) asc = NO;
+        if (b != a - 1) desc = NO;
+    }
+    if (asc || desc) return NO;
+    /* 常见弱口令 */
+    NSArray *weak = @[@"1234", @"4321", @"0000", @"1111", @"1212",
+                      @"123456", @"654321", @"000000", @"111111",
+                      @"112233", @"520520", @"131452", @"147258"];
+    if ([weak containsObject:code]) return NO;
+    return YES;
+}
+
+- (void)rejectWeak:(NSString *)code {
+    self.busy = NO;
+    [self.dots shake];
+    [self.dots flashError];
+    [self.entered setString:@""];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self.dots setFilledCount:0 animated:NO];
+        self.busy = NO;
+    });
+    [self showHint:@"密码过弱：不能全相同、连续顺子或常见弱口令" persist:NO];
+}
+
+#pragma mark - 提示
+
+- (void)showHint:(NSString *)text persist:(BOOL)persist {
+    self.hintLabel.text = text;
+    [UIView animateWithDuration:0.2 animations:^{ self.hintLabel.alpha = 1; }];
+    if (!persist) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self hideHint]; });
+    }
+}
+
+- (void)hideHint {
+    if ([[ALStore shared] remainingLockSeconds] > 0) return;
+    [UIView animateWithDuration:0.2 animations:^{ self.hintLabel.alpha = 0; }];
+}
+
+#pragma mark - 生物识别
+
+- (void)tapBio {
+    if (self.mode != ALLockModeUnlock) return;
+    if ([[ALStore shared] remainingLockSeconds] > 0) return;
+    __weak typeof(self) ws = self;
+    [ALBiometric authenticate:[NSString stringWithFormat:@"解锁 %@",
+                               [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"应用"]
+                   completion:^(BOOL ok, NSString *err) {
+        if (ok) {
+            [[ALStore shared] setFailCount:0];
+            [[ALStore shared] setLockUntil:0];
+            [[ALStore shared] audit:@"解锁成功" detail:[ALBiometric biometryName]];
+            [ws succeed];
+        } else if (err.length) {
+            [ws showHint:err persist:NO];
+        }
+    }];
+}
+
+#pragma mark - 设置入口
+
+- (void)longPressTitle:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (self.mode != ALLockModeUnlock) return;
+    UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [h impactOccurred];
+    /* 先校验身份，再进设置 */
+    ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeVerifyOnly];
+    v.onSuccess = ^{
+        [v dismissViewControllerAnimated:YES completion:^{
+            if (self.onRequestSettings) self.onRequestSettings();
+        }];
+    };
+    v.onCancel = ^{ [v dismissViewControllerAnimated:YES completion:nil]; };
+    v.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:v animated:YES completion:nil];
+}
+
+@end
