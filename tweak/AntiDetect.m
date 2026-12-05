@@ -24,7 +24,9 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <mach/mach.h>
+#import <mach-o/dyld.h>
 #import <dlfcn.h>
 
 #define AD_LOG(fmt, ...) NSLog(@"[AntiDetect] " fmt, ##__VA_ARGS__)
@@ -79,6 +81,9 @@ static void ad_scrub(void) {
     if (*(volatile uintptr_t *)ctxB) *(volatile uintptr_t *)ctxB = 0;
     if (*(volatile uintptr_t *)ctxC) *(volatile uintptr_t *)ctxC = 0;
 }
+
+@interface AntiDetect : NSObject
+@end
 
 @implementation AntiDetect
 
