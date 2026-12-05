@@ -35,6 +35,7 @@ jobs:
             -Wno-unused-parameter \
             -framework Foundation \
             -framework UIKit \
+            -framework CoreGraphics \
             -framework QuartzCore \
             -framework Security \
             -framework LocalAuthentication \
