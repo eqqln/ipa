@@ -18,6 +18,18 @@
 - (BOOL)verifyPasscode:(NSString *)pass;
 - (NSInteger)passLength;
 
+/* ---- 站点下发的 AppLockConfig.json（网站注入时写入 App 根目录） ----
+ * 结构：{password_sha256, prompt, max_fail, lock_seconds, remember, enable}
+ * 存在且 enable 时优先于 App 内自设密码，密码支持 4~32 位任意字符。
+ */
+- (NSDictionary *)externalConfig;
+- (BOOL)hasExternalLock;
+- (BOOL)verifyExternalPasscode:(NSString *)pass;
+- (NSInteger)externalMaxFail;
+- (double)externalLockSeconds;
+- (BOOL)externalRemember;
+- (NSString *)externalPrompt;
+
 /* ---- 配置 ---- */
 - (double)timeoutInterval;
 - (void)setTimeoutInterval:(double)v;

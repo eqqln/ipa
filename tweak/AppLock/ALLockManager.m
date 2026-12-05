@@ -214,6 +214,8 @@
         if (timeout >= 0 && away >= timeout) shouldLock = YES;
         if ([st remainingLockSeconds] > 0) shouldLock = YES;
         if (!self.unlocked) shouldLock = YES;
+        /* 站点内容密码 + 不记住解锁：每次回到前台都要重新验证 */
+        if ([st hasExternalLock] && ![st externalRemember]) shouldLock = YES;
 
         if (shouldLock && [st hasPasscode]) {
             AL_LOG(@"relock: away=%.0fs timeout=%.0fs", away, timeout);

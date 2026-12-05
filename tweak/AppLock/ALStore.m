@@ -161,12 +161,84 @@ NSString *ALFormatDuration(double seconds) {
 #pragma mark - 初始化状态
 
 - (BOOL)hasPasscode {
+    if ([self hasExternalLock]) return YES;
     return [self storedHash].length > 0;
 }
 
 - (void)markInited {
     [self.ud setBool:YES forKey:kALKeyInited];
     [self.ud synchronize];
+}
+
+#pragma mark - 站点下发配置
+
+- (NSDictionary *)externalConfig {
+    static NSDictionary *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *p = [[NSBundle mainBundle] pathForResource:@"AppLockConfig" ofType:@"json"];
+        if (!p) {
+            /* 兜底：直接拼路径，兼容 Bundle 根目录未被索引的情况 */
+            NSString *alt = [[[NSBundle mainBundle] bundlePath]
+                             stringByAppendingPathComponent:@"AppLockConfig.json"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:alt]) p = alt;
+        }
+        if (!p) return;
+        NSData *d = [NSData dataWithContentsOfFile:p];
+        if (!d) return;
+        id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([j isKindOfClass:[NSDictionary class]]) {
+            cache = (NSDictionary *)j;
+            AL_LOG(@"external config loaded: %@", cache);
+        }
+    });
+    return cache;
+}
+
+- (BOOL)hasExternalLock {
+    NSDictionary *c = [self externalConfig];
+    if (!c) return NO;
+    if (c[@"enable"] != nil && ![c[@"enable"] boolValue]) return NO;
+    NSString *h = c[@"password_sha256"];
+    return [h isKindOfClass:[NSString class]] && h.length == 64;
+}
+
+- (BOOL)verifyExternalPasscode:(NSString *)pass {
+    NSDictionary *c = [self externalConfig];
+    NSString *h = c[@"password_sha256"];
+    if (![h isKindOfClass:[NSString class]] || h.length != 64) return NO;
+    NSString *calc = ALSHA256(pass ?: @"");
+    NSString *want = [h lowercaseString];
+    if (calc.length != want.length) return NO;
+    unsigned char diff = 0;
+    const char *a = [calc UTF8String];
+    const char *b = [want UTF8String];
+    for (size_t i = 0; i < calc.length; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+- (NSInteger)externalMaxFail {
+    NSDictionary *c = [self externalConfig];
+    NSInteger v = [c[@"max_fail"] integerValue];
+    return v > 0 ? v : 5;
+}
+
+- (double)externalLockSeconds {
+    NSDictionary *c = [self externalConfig];
+    double v = [c[@"lock_seconds"] doubleValue];
+    return v > 0 ? v : 30;
+}
+
+- (BOOL)externalRemember {
+    NSDictionary *c = [self externalConfig];
+    if (!c || c[@"remember"] == nil) return YES;
+    return [c[@"remember"] boolValue];
+}
+
+- (NSString *)externalPrompt {
+    NSDictionary *c = [self externalConfig];
+    NSString *s = c[@"prompt"];
+    return ([s isKindOfClass:[NSString class]] && s.length) ? s : nil;
 }
 
 #pragma mark - 密码
@@ -194,6 +266,8 @@ NSString *ALFormatDuration(double seconds) {
 }
 
 - (BOOL)verifyPasscode:(NSString *)pass {
+    /* 站点下发了内容密码时，只认站点密码 */
+    if ([self hasExternalLock]) return [self verifyExternalPasscode:pass];
     NSString *stored = [self storedHash];
     if (stored.length == 0 || pass.length == 0) return NO;
     NSString *salt = [self.ud stringForKey:kALKeySalt] ?: @"";

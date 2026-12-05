@@ -8,7 +8,7 @@
 #import "ALStore.h"
 #import "ALBiometric.h"
 
-@interface ALLockViewController ()
+@interface ALLockViewController () <UITextFieldDelegate>
 
 @property (nonatomic, strong) UIVisualEffectView *blur;
 @property (nonatomic, strong) UIImageView *iconView;
@@ -24,6 +24,11 @@
 @property (nonatomic, assign) NSInteger stage;          /* setup: 0 输入 1 确认 */
 @property (nonatomic, strong) NSTimer *countdownTimer;
 @property (nonatomic, assign) BOOL busy;
+
+/* 站点下发内容密码时启用：全屏 UI 不变，输入改为任意字符 */
+@property (nonatomic, assign) BOOL externalMode;
+@property (nonatomic, strong) UITextField *passField;
+@property (nonatomic, strong) UIButton *confirmBtn;
 
 @end
 
@@ -42,6 +47,8 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    /* 站点下发了内容密码时，解锁页走「任意字符输入」分支 */
+    self.externalMode = (self.mode == ALLockModeUnlock && [[ALStore shared] hasExternalLock]);
     [self buildUI];
     [self refreshForMode];
 }
@@ -49,6 +56,10 @@
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self startCountdownIfNeeded];
+    if (self.externalMode) {
+        [self.passField becomeFirstResponder];
+        return;
+    }
     if (self.mode == ALLockModeUnlock && [ALStore shared].bioEnabled && [ALBiometric available]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ [self tapBio]; });
@@ -180,6 +191,107 @@
     }
 
     [self installConstraints];
+
+    if (self.externalMode) [self buildExternalInput];
+}
+
+#pragma mark - 站点密码输入区
+
+- (void)buildExternalInput {
+    self.keypad.hidden = YES;
+    self.dots.hidden = YES;
+    self.hintLabel.textAlignment = NSTextAlignmentCenter;
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.secureTextEntry = YES;
+    tf.textAlignment = NSTextAlignmentCenter;
+    tf.textColor = [self primaryText];
+    tf.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+    tf.backgroundColor = [[self primaryText] colorWithAlphaComponent:0.07];
+    tf.layer.cornerRadius = 12;
+    tf.layer.borderWidth = 1;
+    tf.layer.borderColor = [[self primaryText] colorWithAlphaComponent:0.22].CGColor;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.spellCheckingType = UITextSpellCheckingTypeNo;
+    tf.returnKeyType = UIReturnKeyGo;
+    tf.placeholder = @"输入密码";
+    tf.delegate = self;
+    self.passField = tf;
+    [self.view addSubview:tf];
+
+    UIButton *ok = [UIButton buttonWithType:UIButtonTypeSystem];
+    [ok setTitle:@"确定" forState:UIControlStateNormal];
+    [ok setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    ok.backgroundColor = [self accent];
+    ok.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    ok.layer.cornerRadius = 12;
+    [ok addTarget:self action:@selector(submitExternal) forControlEvents:UIControlEventTouchUpInside];
+    self.confirmBtn = ok;
+    [self.view addSubview:ok];
+
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    ok.translatesAutoresizingMaskIntoConstraints = NO;
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [tf.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [tf.topAnchor constraintEqualToAnchor:self.subtitleLabel.bottomAnchor constant:40],
+        [tf.widthAnchor constraintEqualToConstant:264],
+        [tf.heightAnchor constraintEqualToConstant:50],
+
+        [ok.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [ok.topAnchor constraintEqualToAnchor:tf.bottomAnchor constant:18],
+        [ok.widthAnchor constraintEqualToConstant:264],
+        [ok.heightAnchor constraintEqualToConstant:50],
+    ]];
+    (void)safe;
+}
+
+- (void)submitExternal {
+    [self.passField resignFirstResponder];
+    NSString *code = self.passField.text ?: @"";
+    if (code.length == 0) {
+        [self showHint:@"请输入密码" persist:NO];
+        return;
+    }
+    if (self.busy) return;
+    self.busy = YES;
+
+    ALStore *st = [ALStore shared];
+    if ([st verifyExternalPasscode:code]) {
+        [st setFailCount:0];
+        [st setLockUntil:0];
+        [st audit:@"解锁成功" detail:@"站点内容密码"];
+        [self succeed];
+        return;
+    }
+
+    NSInteger fails = [st failCount] + 1;
+    [st setFailCount:fails];
+    double backoff = 0;
+    if (fails >= [st externalMaxFail]) {
+        backoff = [st externalLockSeconds];
+        [st setLockUntil:[[NSDate date] timeIntervalSince1970] + backoff];
+        [st setFailCount:0];
+    }
+    [st audit:@"解锁失败" detail:[NSString stringWithFormat:@"站点密码错误 · 第 %ld 次%@",
+                                (long)fails,
+                                backoff > 0 ? [NSString stringWithFormat:@" · 锁 %@", ALFormatDuration(backoff)] : @""]];
+    self.passField.text = @"";
+    [self.dots shake];
+    UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+    [h impactOccurred];
+    [self showHint:@"密码错误" persist:NO];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        self.busy = NO;
+        [self updateLockState];
+    });
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [self submitExternal];
+    return YES;
 }
 
 - (void)installConstraints {
@@ -229,7 +341,11 @@
     switch (self.mode) {
         case ALLockModeUnlock:
             self.titleLabel.text = @"应用已锁定";
-            self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+            if (self.externalMode) {
+                self.subtitleLabel.text = [st externalPrompt] ?: @"请输入密码查看内容";
+            } else {
+                self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+            }
             break;
         case ALLockModeSetup:
             self.titleLabel.text = @"设置应用密码";
@@ -252,7 +368,11 @@
 }
 
 - (void)updateBioButton {
-    BOOL show = (self.mode == ALLockModeUnlock) && [ALStore shared].bioEnabled && [ALBiometric available];
+    /* 站点内容密码模式下禁用生物识别：生物解锁会绕过站点密码校验 */
+    BOOL show = (self.mode == ALLockModeUnlock)
+                && !self.externalMode
+                && [ALStore shared].bioEnabled
+                && [ALBiometric available];
     self.bioButton.hidden = !show;
     if (show) {
         [self.bioButton setTitle:[NSString stringWithFormat:@"使用%@解锁", [ALBiometric biometryName]]
@@ -268,15 +388,23 @@
     if (rem > 0) {
         self.keypad.userInteractionEnabled = NO;
         self.keypad.alpha = 0.35;
+        self.passField.enabled = NO;
+        self.confirmBtn.enabled = NO;
         self.bioButton.enabled = NO;
         self.subtitleLabel.text = [NSString stringWithFormat:@"已锁定，%@后可重试", ALFormatDuration(rem)];
         [self showHint:[NSString stringWithFormat:@"连续输错 %ld 次", (long)[st failCount]] persist:YES];
     } else {
         self.keypad.userInteractionEnabled = YES;
         self.keypad.alpha = 1.0;
+        self.passField.enabled = YES;
+        self.confirmBtn.enabled = YES;
         self.bioButton.enabled = YES;
         if (self.mode == ALLockModeUnlock) {
-            self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+            if (self.externalMode) {
+                self.subtitleLabel.text = [st externalPrompt] ?: @"请输入密码查看内容";
+            } else {
+                self.subtitleLabel.text = [NSString stringWithFormat:@"请输入 %ld 位密码", (long)[st passLength]];
+            }
         }
     }
 }
@@ -553,6 +681,12 @@
     if (self.mode != ALLockModeUnlock) return;
     UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     [h impactOccurred];
+
+    /* 站点内容密码模式下，密码由站点统一管理，App 内不提供修改入口 */
+    if (self.externalMode) {
+        [self showHint:@"密码由站点统一管理，如需修改请回到会员空间重新设置并重新生成安装包" persist:NO];
+        return;
+    }
     /* 先校验身份，再进设置 */
     ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeVerifyOnly];
     __weak ALLockViewController *wv = v;
