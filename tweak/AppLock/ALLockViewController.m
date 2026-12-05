@@ -155,6 +155,30 @@
     [self.bioButton addTarget:self action:@selector(tapBio) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.bioButton];
 
+    /* 仅校验模式需要一个退出出口，否则进得去出不来 */
+    if (self.mode == ALLockModeVerifyOnly) {
+        UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+        [cancel setTitle:@"取消" forState:UIControlStateNormal];
+        [cancel setTitleColor:[self secondText] forState:UIControlStateNormal];
+        cancel.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+        cancel.frame = CGRectMake(20, 56, 60, 40);
+        cancel.autoresizingMask = UIViewAutoresizingFlexibleRightMargin;
+        [cancel addTarget:self action:@selector(tapCancel) forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:cancel];
+    }
+
+    /* 首次设密时允许在 4 位 / 6 位之间切换 */
+    if (self.mode == ALLockModeSetup) {
+        UIButton *sw = [UIButton buttonWithType:UIButtonTypeSystem];
+        [sw setTitle:@"4 位 / 6 位" forState:UIControlStateNormal];
+        [sw setTitleColor:[self secondText] forState:UIControlStateNormal];
+        sw.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        sw.frame = CGRectMake(self.view.bounds.size.width - 100, 56, 90, 40);
+        sw.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [sw addTarget:self action:@selector(toggleLength) forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:sw];
+    }
+
     [self installConstraints];
 }
 
@@ -509,6 +533,20 @@
 }
 
 #pragma mark - 设置入口
+
+- (void)tapCancel {
+    if (self.onCancel) self.onCancel();
+}
+
+- (void)toggleLength {
+    NSInteger cur = [[ALStore shared] passLength];
+    NSInteger next = (cur == 4) ? 6 : 4;
+    [[NSUserDefaults standardUserDefaults] setInteger:next forKey:kALKeyLength];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    self.stage = 0;
+    self.pendingFirstPass = nil;
+    [self refreshForMode];
+}
 
 - (void)longPressTitle:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;

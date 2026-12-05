@@ -35,15 +35,14 @@ extern NSString *const kALKeyAudit;         /* 审计日志数组 */
 #define kALDefaultLength   ((NSInteger)4)
 #define kALDefaultTimeout  ((double)30.0)
 
-/* 失败次数 → 锁定时长（秒）。指数退避，越试越久。 */
+/* 失败次数 → 锁定时长（秒）。前 2 次不锁，第 3 次起指数退避，越试越久。 */
 static inline double ALBackoffSeconds(NSInteger fails) {
-    if (fails <= 0)  return 0;
-    if (fails == 1)  return 30;
-    if (fails == 2)  return 60;
-    if (fails == 3)  return 300;
-    if (fails == 4)  return 1800;
-    if (fails == 5)  return 3600;
-    return 3600.0 * (fails - 4);      /* 6 次起每多一次加 1 小时 */
+    if (fails <= 2)  return 0;
+    if (fails == 3)  return 30;
+    if (fails == 4)  return 60;
+    if (fails == 5)  return 300;
+    if (fails == 6)  return 1800;
+    return 3600.0 * (fails - 6);      /* 7 次起每多一次加 1 小时 */
 }
 
 /* ---------------- 工具 ---------------- */

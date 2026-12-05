@@ -190,6 +190,7 @@
         s.onClose = ^{
             [ws showLockWithMode:ALLockModeUnlock];
         };
+        self.nav = n;                       /* 同步引用，否则 showLock 的去重逻辑会误判 */
         self.lockWindow.rootViewController = n;
     });
 }

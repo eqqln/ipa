@@ -52,8 +52,8 @@
     self.table.separatorColor = [UIColor colorWithWhite:1 alpha:0.08];
     [self.view addSubview:self.table];
 
-    UILabel *head = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 0, 54)];
-    head.text = @"安全设置";
+    UILabel *head = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 54)];
+    head.text = @"  安全设置";
     head.textColor = [UIColor whiteColor];
     head.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
     head.textAlignment = NSTextAlignmentLeft;
