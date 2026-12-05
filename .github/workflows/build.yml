@@ -1,6 +1,6 @@
 # GitHub Actions 自动编译：push 代码或手动触发 -> 产出已签名 IPA 供下载
 # 使用 GitHub 自带的 macOS runner，内置 Xcode + SDK，无需自建 Mac
-name: 编译授权壳 IPA
+name: 编译插件注入壳 IPA
 
 on:
   # 手动点按钮触发（推荐）
@@ -27,10 +27,30 @@ jobs:
       - name: 查看 Xcode 版本
         run: xcodebuild -version
 
+      - name: 校验内置 7 个插件
+        run: |
+          set -e
+          cd shell-app/Resources/Plugins
+          for f in AppLock AdBlock AuthGuard BrandKit AntiDebug AntiCrash SwipeBack; do
+            test -f "$f.dylib" || { echo "❌ 缺 $f.dylib"; exit 1; }
+            printf "%-16s %8s bytes  %s\n" "$f.dylib" "$(stat -f%z $f.dylib)" "$(file -b $f.dylib | cut -c1-46)"
+          done
+
       - name: 编译壳 App（build.sh 内含 dylib 编译 + xcodegen + archive + 打包）
         run: |
           chmod +x shell-app/build.sh
           bash shell-app/build.sh
+
+      - name: 复核成品内的插件投放
+        run: |
+          set -e
+          APP=shell-app/build/Payload/IPAShell.app
+          echo "--- Plugins/ ---"; ls -1 "$APP/Plugins" | sort
+          echo "--- 根目录 ---"; ls -1 "$APP" | grep -E 'Plugins.zip|VerifyPlugin.dat' || true
+          n=$(ls -1 "$APP/Plugins"/*.dat | wc -l | tr -d ' ')
+          echo "插件 .dat 数量: $n"
+          test "$n" = "7" || { echo "❌ 插件数量不是 7"; exit 1; }
+          test -f "$APP/Plugins.zip" || { echo "❌ 缺 Plugins.zip"; exit 1; }
 
       - name: 上传 IPA 作为构建产物
         uses: actions/upload-artifact@v4
@@ -46,3 +66,6 @@ jobs:
           echo "在页面下方 **Artifacts** 下载 \`IPAShell.zip\`，解压得到 \`IPAShell.ipa\`。" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "该 IPA **未签名**，用全能签导入并选择你的证书重签后安装。" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 内置插件" >> $GITHUB_STEP_SUMMARY
+          echo "应用密码锁 / 去广告大全 / 授权防封 / 品牌信息替换 / 防调试防护 / 超级防闪退 / 滑动返回手势" >> $GITHUB_STEP_SUMMARY

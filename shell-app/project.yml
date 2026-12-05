@@ -25,12 +25,14 @@ targets:
       - path: Sources
     resources:
       - path: Resources/VerifyPlugin.dylib
+      # 7 个插件 dylib 不挂 Xcode 工程，由 build.sh 在打包阶段
+      # 以 .dat + Plugins.zip 形式投放，避免重签工具扫描剔除
     dependencies:
       - sdk: UniformTypeIdentifiers.framework
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: "IPA授权助手"
+        CFBundleDisplayName: "IPA插件助手"
         CFBundleName: "IPAShell"
         CFBundleIdentifier: "com.ipashell.app"
         UIFileSharingEnabled: true

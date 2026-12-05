@@ -1,10 +1,12 @@
 //
 //  ViewController.m
-//  纯代码构建界面：连接后台 -> 选应用 -> 选 IPA -> 注入 -> 导出
+//  纯代码构建界面：连接后台 -> 选应用 -> 选 IPA -> 勾选插件 -> 注入 -> 导出
 //
 #import "ViewController.h"
 #import "ServerAPI.h"
 #import "IPAInjector.h"
+#import "PluginCatalog.h"
+#import "ConfigEditor.h"
 #import "SignService.h"
 #import "Config.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -23,6 +25,7 @@
 @property (nonatomic, strong) UILabel *ipaLabel;
 @property (nonatomic, strong) UITextField *customKeyField;
 @property (nonatomic, strong) UITextField *customSecretField;
+@property (nonatomic, strong) UITextField *authCodeField;
 @property (nonatomic, strong) UIButton *selectBtn;
 @property (nonatomic, strong) UIButton *injectBtn;
 @property (nonatomic, strong) UIButton *exportBtn;
@@ -33,6 +36,12 @@
 @property (nonatomic, strong) NSString *pickedAppKey;
 @property (nonatomic, strong) NSString *pickedAppSecret;
 
+// 插件多选
+@property (nonatomic, strong) NSMutableDictionary *pluginOn;   // key -> @(BOOL)
+@property (nonatomic, strong) NSMutableDictionary *pluginCfg;  // key -> NSDictionary（自定义配置）
+@property (nonatomic, strong) NSMutableArray *pluginButtons;   // UIButton 数组
+@property (nonatomic, strong) UIButton *selAllBtn;
+
 @end
 
 @implementation ViewController
@@ -40,15 +49,19 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1];
-    self.title = @"IPA 授权助手";
+    self.title = @"IPA 插件助手";
+    self.pluginOn = [NSMutableDictionary dictionary];
+    self.pluginCfg = [NSMutableDictionary dictionary];
+    self.pluginButtons = [NSMutableArray array];
     [self buildUI];
     [self loadSaved];
+    [self refreshPluginUI];
 }
 
 #pragma mark - 界面构建
 - (void)buildUI {
     CGFloat W = [UIScreen mainScreen].bounds.size.width;
-    CGFloat pad = 18, y = 20, fieldH = 42, gap = 10;
+    CGFloat pad = 18, y = 20;
 
     self.scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -56,19 +69,19 @@
 
     UILabel *title = [UILabel new];
     title.frame = CGRectMake(pad, y, W - 2 * pad, 34);
-    title.text = @"🔐 IPA 授权插件生成器";
+    title.text = @"🧩 IPA 插件注入工作台";
     title.font = [UIFont boldSystemFontOfSize:20];
     [self.scroll addSubview:title];
     y += 42;
 
     UILabel *tip = [UILabel new];
-    tip.frame = CGRectMake(pad, y, W - 2 * pad, 40);
-    tip.text = @"连接网站后台，选择目标 IPA，一键植入授权插件并导出成品（导入全能签安装）";
+    tip.frame = CGRectMake(pad, y, W - 2 * pad, 44);
+    tip.text = @"内置 7 个插件。选一个 IPA，勾选要加的插件，一键注入并导出成品（导入全能签重签安装）";
     tip.font = [UIFont systemFontOfSize:13];
     tip.textColor = [UIColor darkGrayColor];
     tip.numberOfLines = 0;
     [self.scroll addSubview:tip];
-    y += 46;
+    y += 50;
 
     // 服务器配置区
     self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 如 https://verify.xxx.com"];
@@ -105,12 +118,13 @@
 
     self.customKeyField    = [self makeFieldAtY:&y W:W pad:pad placeholder:@"AppKey  如 AK_xxxx"];
     self.customSecretField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"AppSecret"];
+    self.authCodeField     = [self makeFieldAtY:&y W:W pad:pad placeholder:@"授权码 / 卡密（选填，写入授权插件）"];
 
     // 分发签名服务（作者填写一次，客户无感自动签名安装）
     self.signEndpointField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"分发签名服务地址（选填，如 https://sign.xxx.com）"];
 
     // IPA 选择
-    self.selectBtn = [self makeButtonTitle:@"③ 选择要授权的 IPA 文件" y:&y W:W pad:pad color:[UIColor colorWithRed:0.2 green:0.6 blue:0.35 alpha:1]];
+    self.selectBtn = [self makeButtonTitle:@"③ 选择要加插件的 IPA 文件" y:&y W:W pad:pad color:[UIColor colorWithRed:0.2 green:0.6 blue:0.35 alpha:1]];
     [self.selectBtn addTarget:self action:@selector(selectIPA) forControlEvents:UIControlEventTouchUpInside];
 
     self.ipaLabel = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, W - 2 * pad, 30)];
@@ -120,14 +134,17 @@
     [self.scroll addSubview:self.ipaLabel];
     y += 32;
 
-    self.injectBtn = [self makeButtonTitle:@"④ 一键植入授权插件" y:&y W:W pad:pad color:[UIColor colorWithRed:0.85 green:0.45 blue:0.1 alpha:1]];
+    // 插件多选区
+    [self buildPluginSection:&y W:W pad:pad];
+
+    self.injectBtn = [self makeButtonTitle:@"⑤ 一键注入所选插件" y:&y W:W pad:pad color:[UIColor colorWithRed:0.85 green:0.45 blue:0.1 alpha:1]];
     [self.injectBtn addTarget:self action:@selector(injectIPA) forControlEvents:UIControlEventTouchUpInside];
 
-    self.exportBtn = [self makeButtonTitle:@"⑤ 导出成品 IPA 到文件（备用）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.45 green:0.45 blue:0.5 alpha:1]];
+    self.exportBtn = [self makeButtonTitle:@"⑥ 导出成品 IPA 到文件（备用）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.45 green:0.45 blue:0.5 alpha:1]];
     [self.exportBtn addTarget:self action:@selector(exportIPA) forControlEvents:UIControlEventTouchUpInside];
     self.exportBtn.enabled = NO;
 
-    self.installBtn = [self makeButtonTitle:@"⑥ 自动签名并一键安装到手机 ⭐" y:&y W:W pad:pad color:[UIColor colorWithRed:0.85 green:0.15 blue:0.35 alpha:1]];
+    self.installBtn = [self makeButtonTitle:@"⑦ 自动签名并一键安装到手机 ⭐" y:&y W:W pad:pad color:[UIColor colorWithRed:0.85 green:0.15 blue:0.35 alpha:1]];
     [self.installBtn addTarget:self action:@selector(installIPA) forControlEvents:UIControlEventTouchUpInside];
     self.installBtn.enabled = NO;
 
@@ -142,9 +159,194 @@
     [self.scroll addSubview:self.logView];
     y += 190;
 
-    self.scroll.contentSize = CGSizeMake(W, y + 30);
+    self.scroll.contentSize = CGSizeMake(W, y + 40);
 }
 
+#pragma mark - 插件多选区
+- (void)buildPluginSection:(CGFloat *)y W:(CGFloat)W pad:(CGFloat)pad {
+    UILabel *h = [UILabel new];
+    h.frame = CGRectMake(pad, *y, W - 2 * pad - 96, 24);
+    h.text = @"④ 选择要植入的插件（可多选）";
+    h.font = [UIFont boldSystemFontOfSize:13];
+    [self.scroll addSubview:h];
+
+    self.selAllBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.selAllBtn.frame = CGRectMake(W - pad - 90, *y - 5, 90, 30);
+    self.selAllBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [self.selAllBtn setTitle:@"全选" forState:UIControlStateNormal];
+    [self.selAllBtn addTarget:self action:@selector(toggleAllPlugins) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.selAllBtn];
+    *y += 24;
+
+    UILabel *sub = [UILabel new];
+    sub.frame = CGRectMake(pad, *y, W - 2 * pad, 18);
+    sub.text = @"点一行勾选 / 取消，长按可编辑该插件的 JSON 配置";
+    sub.font = [UIFont systemFontOfSize:11];
+    sub.textColor = [UIColor grayColor];
+    [self.scroll addSubview:sub];
+    *y += 22;
+
+    NSArray *all = [PluginCatalog plugins];
+    for (NSInteger i = 0; i < (NSInteger)all.count; i++) {
+        NSDictionary *p = all[i];
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(pad, *y, W - 2 * pad, 46);
+        b.tag = 1000 + i;
+        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        b.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 8);
+        b.contentEdgeInsets = UIEdgeInsetsMake(4, 0, 4, 0);
+        b.layer.cornerRadius = 8;
+        b.layer.borderWidth = 1;
+        b.titleLabel.font = [UIFont systemFontOfSize:13];
+        b.titleLabel.numberOfLines = 2;
+        b.titleLabel.textAlignment = NSTextAlignmentLeft;
+        [b addTarget:self action:@selector(togglePlugin:) forControlEvents:UIControlEventTouchUpInside];
+
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                                            initWithTarget:self action:@selector(longPressPlugin:)];
+        lp.minimumPressDuration = 0.5;
+        [b addGestureRecognizer:lp];
+
+        [self.scroll addSubview:b];
+        [self.pluginButtons addObject:b];
+        *y += 46 + 6;
+    }
+    *y += 6;
+}
+
+- (void)refreshPluginUI {
+    NSArray *all = [PluginCatalog plugins];
+    NSInteger on = 0;
+    for (NSInteger i = 0; i < (NSInteger)all.count; i++) {
+        NSDictionary *p = all[i];
+        BOOL sel = [self.pluginOn[p[@"key"]] boolValue];
+        if (sel) on++;
+        if (i >= (NSInteger)self.pluginButtons.count) continue;
+        UIButton *b = self.pluginButtons[i];
+        NSString *mark = sel ? @"☑" : @"☐";
+        BOOL custom = [self.pluginCfg[p[@"key"]] isKindOfClass:[NSDictionary class]];
+        NSString *desc = p[@"desc"];
+        if (custom) desc = [desc stringByAppendingString:@"  · 已自定义"];
+        NSString *t = [NSString stringWithFormat:@"%@ %@\n    %@", mark, p[@"name"], desc];
+        [b setTitle:t forState:UIControlStateNormal];
+        [b setTitleColor:(sel ? [UIColor colorWithRed:0.08 green:0.32 blue:0.72 alpha:1]
+                              : [UIColor colorWithWhite:0.42 alpha:1])
+                forState:UIControlStateNormal];
+        b.backgroundColor = sel ? [UIColor colorWithRed:0.87 green:0.93 blue:1 alpha:1]
+                                : [UIColor whiteColor];
+        b.layer.borderColor = (sel ? [UIColor colorWithRed:0.30 green:0.58 blue:0.95 alpha:1]
+                                   : [UIColor colorWithWhite:0.86 alpha:1]).CGColor;
+    }
+    [self.selAllBtn setTitle:(on == (NSInteger)all.count ? @"全不选" : @"全选")
+                    forState:UIControlStateNormal];
+}
+
+- (void)togglePlugin:(UIButton *)b {
+    NSArray *all = [PluginCatalog plugins];
+    NSInteger i = b.tag - 1000;
+    if (i < 0 || i >= (NSInteger)all.count) return;
+    NSString *k = all[i][@"key"];
+    BOOL now = ![self.pluginOn[k] boolValue];
+    self.pluginOn[k] = @(now);
+    [self savePluginState];
+    [self refreshPluginUI];
+    [self log:[NSString stringWithFormat:@"%@ %@", now ? @"➕ 勾选" : @"➖ 取消", all[i][@"name"]]];
+}
+
+- (void)toggleAllPlugins {
+    NSArray *all = [PluginCatalog plugins];
+    NSInteger on = 0;
+    for (NSDictionary *p in all) if ([self.pluginOn[p[@"key"]] boolValue]) on++;
+    BOOL target = (on != (NSInteger)all.count);
+    for (NSDictionary *p in all) self.pluginOn[p[@"key"]] = @(target);
+    [self savePluginState];
+    [self refreshPluginUI];
+    [self log:target ? @"➕ 已全选 7 个插件" : @"➖ 已全部取消"];
+}
+
+- (void)savePluginState {
+    NSMutableArray *keys = [NSMutableArray array];
+    for (NSString *k in self.pluginOn) if ([self.pluginOn[k] boolValue]) [keys addObject:k];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:keys forKey:kStoredPluginsKey];
+    [ud synchronize];
+}
+
+- (void)savePluginCfg {
+    NSData *d = [NSJSONSerialization dataWithJSONObject:self.pluginCfg options:0 error:nil];
+    NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"{}";
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:s forKey:kStoredPluginCfgKey];
+    [ud synchronize];
+}
+
+- (void)loadPluginState {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSArray *keys = [ud arrayForKey:kStoredPluginsKey];
+    if (!keys) {
+        // 首次：默认只勾授权防封（保证激活链路可用）
+        self.pluginOn[@"authguard"] = @YES;
+    } else {
+        for (NSString *k in keys) self.pluginOn[k] = @YES;
+    }
+
+    NSString *cfgStr = [ud stringForKey:kStoredPluginCfgKey];
+    if (cfgStr.length) {
+        NSData *d = [cfgStr dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = (NSDictionary *)obj;
+            for (NSString *k in dict) {
+                if ([dict[k] isKindOfClass:[NSDictionary class]]) {
+                    self.pluginCfg[k] = [dict[k] mutableCopy];
+                }
+            }
+        }
+    }
+}
+
+#pragma mark - 长按编辑插件配置
+- (void)longPressPlugin:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    UIButton *b = (UIButton *)g.view;
+    NSInteger i = b.tag - 1000;
+    NSArray *all = [PluginCatalog plugins];
+    if (i < 0 || i >= (NSInteger)all.count) return;
+
+    NSDictionary *p = all[i];
+    NSDictionary *cur = [self configForPlugin:p];
+    __weak typeof(self) weak = self;
+    [ConfigEditor presentFrom:self
+                        title:p[@"name"]
+                         json:cur
+                       onSave:^(NSDictionary *json) {
+        weak.pluginCfg[p[@"key"]] = [json mutableCopy];
+        [weak savePluginCfg];
+        [weak refreshPluginUI];
+        [weak log:[NSString stringWithFormat:@"✏️ 已更新「%@」配置，共 %lu 个字段",
+                   p[@"name"], (unsigned long)json.count]];
+    }];
+}
+
+#pragma mark - 各插件配置
+
+- (NSDictionary *)configForPlugin:(NSDictionary *)p {
+    NSMutableDictionary *cfg = [p[@"defaultJson"] mutableCopy] ?: [NSMutableDictionary dictionary];
+
+    NSDictionary *custom = self.pluginCfg[p[@"key"]];
+    if ([custom isKindOfClass:[NSDictionary class]]) {
+        [cfg addEntriesFromDictionary:custom];
+    }
+
+    NSString *authCode = [self.authCodeField.text
+                          stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if ([p[@"key"] isEqualToString:@"authguard"] && authCode.length) {
+        cfg[@"license"] = authCode;
+    }
+    return cfg;
+}
+
+#pragma mark - 通用控件
 - (UITextField *)makeFieldAtY:(CGFloat *)y W:(CGFloat)W pad:(CGFloat)pad placeholder:(NSString *)ph {
     UITextField *f = [[UITextField alloc] initWithFrame:CGRectMake(pad, *y, W - 2 * pad, 42)];
     f.borderStyle = UITextBorderStyleRoundedRect;
@@ -180,7 +382,9 @@
     self.customKeyField.text    = [ud stringForKey:kStoredAppKeyKey] ?: @"";
     self.customSecretField.text = [ud stringForKey:kStoredSecretKey] ?: @"";
     self.signEndpointField.text = [ud stringForKey:kStoredSignEndpointKey] ?: @"";
+    self.authCodeField.text     = [ud stringForKey:kStoredAuthCodeKey] ?: @"";
     self.cookie = [ud stringForKey:kStoredCookieKey] ?: @"";
+    [self loadPluginState];
 }
 - (void)saveServerAndUser {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -276,12 +480,24 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 #pragma mark - 注入
 - (void)injectIPA {
     if (!self.ipaPath) { [self log:@"⚠️ 请先选择 IPA 文件"]; return; }
+
+    NSArray *all = [PluginCatalog plugins];
+    NSMutableArray *sel = [NSMutableArray array];
+    for (NSDictionary *p in all) {
+        if (![self.pluginOn[p[@"key"]] boolValue]) continue;
+        NSMutableDictionary *m = [p mutableCopy];
+        m[@"json"] = [self configForPlugin:p];
+        [sel addObject:m];
+    }
+    if (sel.count == 0) { [self log:@"⚠️ 请至少勾选一个插件（④ 区）"]; return; }
+
     NSString *key = self.pickedAppKey.length ? self.pickedAppKey : (self.customKeyField.text ?: @"");
     NSString *sec = self.pickedAppSecret.length ? self.pickedAppSecret : (self.customSecretField.text ?: @"");
     NSString *srv = self.serverField.text ?: @"";
-    if (key.length == 0 || srv.length == 0) {
-        [self log:@"⚠️ 请连接后台选择应用，或手动填写 AppKey 与服务器地址"];
-        return;
+
+    BOOL hasGuard = [self.pluginOn[@"authguard"] boolValue];
+    if (hasGuard && (key.length == 0 || srv.length == 0)) {
+        [self log:@"⚠️ 勾了「授权防封」但没填 AppKey / 服务器地址，激活链路不可用（仍会注入）"];
     }
 
     [self.view endEditing:YES];
@@ -289,15 +505,22 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setObject:key forKey:kStoredAppKeyKey];
     [ud setObject:sec forKey:kStoredSecretKey];
+    [ud setObject:self.authCodeField.text ?: @"" forKey:kStoredAuthCodeKey];
     [ud synchronize];
 
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSDictionary *p in sel) [names addObject:p[@"name"] ?: p[@"file"]];
+    [self log:[NSString stringWithFormat:@"开始注入 %lu 个插件：%@",
+               (unsigned long)sel.count, [names componentsJoinedByString:@" / "]]];
+
     NSString *outName = [[self.ipaPath.lastPathComponent stringByDeletingPathExtension]
-                         stringByAppendingString:@"_已授权.ipa"];
+                         stringByAppendingString:@"_已注入.ipa"];
     NSString *outPath = [NSTemporaryDirectory() stringByAppendingPathComponent:outName];
     __weak typeof(self) weak = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *err = nil;
         NSString *result = [IPAInjector injectIPAAtPath:weak.ipaPath
+                                                plugins:sel
                                                  appKey:key secret:sec server:srv output:outPath
                                                progress:^(NSString *step) { [weak log:step]; }
                                                   error:&err];
@@ -314,7 +537,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
             [du setObject:weak.signEndpointField.text ?: @"" forKey:kStoredSignEndpointKey];
             [du synchronize];
             [weak log:[NSString stringWithFormat:@"🎉 成品已生成：%@", outName]];
-            [weak log:@"点「自动签名并一键安装」即可安装，客户只需输激活码"];
+            [weak log:@"点「自动签名并一键安装」安装，或「导出到文件」手动处理"];
         });
     });
 }
@@ -327,7 +550,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     __weak typeof(self) weak = self;
     [SignService autoSignIPA:self.outputPath
                 signEndpoint:self.signEndpointField.text
-                installBase:self.serverField.text
+                 installBase:self.serverField.text
                   completion:^(NSString *installURL, NSString *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
             weak.installBtn.enabled = YES;

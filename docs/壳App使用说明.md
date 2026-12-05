@@ -1,7 +1,10 @@
-# 授权壳 App 使用说明（完整版）
+# IPA 插件注入壳 App 使用说明（完整版）
 
 > 这套系统分三件，**缺一不可**：
-> ① 网站后台（发激活码 + 验激活码）　② 授权壳 IPA（用户装上去加壳用）　③ 验证插件 dylib（注入进目标 IPA 的核心）
+> ① 网站后台（发激活码 + 验激活码）　② 插件注入壳 IPA（用户装上去加插件用）　③ 插件 dylib（注入进目标 IPA 的功能模块）
+>
+> **壳 App 内置 7 个插件**：应用密码锁 / 去广告大全 / 授权防封 / 品牌信息替换 / 防调试防护 / 超级防闪退 / 滑动返回手势。
+> 选一个 IPA，勾选要哪几个，一键注入，导出成品。
 
 ---
 
@@ -42,6 +45,7 @@
 ### 1. 把网站后台部署到公网
 
 壳 App 和新 IPA 都要连你的服务器，所以后台必须是**公网可访问**的地址（`http://` 或 `https://` 都可以，壳 App 内部已放行 HTTP）。
+现成线上示例：`https://ipa.shengka.net/`（PHP 版）。自建时按 `docs/DEPLOY.md` 或 `php-app/docs/部署说明.md` 部署。
 
 ```bash
 cd server
@@ -80,22 +84,24 @@ PORT=8080 node app.js
 4. 等 3～8 分钟，跑完后在本次运行的页面底部 **Artifacts** 里下载 `IPAShell.zip`
 5. 解压得到 `IPAShell.ipa` —— 这就是发给用户的「授权壳 IPA」
 
-### 一键上传到 GitHub（Windows）
+### 上传到 GitHub（Windows）
 
-双击运行 `上传GitHub.bat`，按提示填你的仓库地址即可。脚本内容：
+先双击运行项目根目录的 **`登录授权.bat`**（首次登录；需要更换账号时用 **`重新登录GitHub.bat`**），
+在弹出的浏览器窗口里登录 GitHub。登录完成后，在项目根目录打开 Git Bash 或 CMD，执行下面的命令上传：
 
 ```bat
 @echo off
-set /p REPO=请输入你的GitHub仓库地址(如 https://github.com/你的名/ipa-shell.git)：
+set REPO=https://github.com/你的名/ipa-shell.git
 git init
 git add .
 git commit -m "IPA授权系统"
 git branch -M main
 git remote add origin %REPO%
-git push -u origin main -f
-echo 上传完成！去 GitHub 仓库的 Actions 页面手动触发编译。
-pause
+git push -u origin main
 ```
+
+推送成功后去 GitHub 仓库的 **Actions** 页面手动触发编译。
+> 说明：仓库如果已经推送过，`git remote add origin` 会因已存在而报错，改用 `git remote set-url origin %REPO%` 即可。首次推送不需要 `-f` 强推。
 
 > 首次推送会弹 GitHub 登录框（或需要 Personal Access Token），按提示登录一次即可。
 
@@ -107,12 +113,76 @@ pause
 | :--- | :--- | :--- |
 | ① | 填服务器地址、后台账号密码 → 点「连接后台」 | 地址填你公网后台，如 `https://verify.xxx.com` |
 | ② | 在应用选择器里选中你的应用 | AppKey / AppSecret 自动带入，用户不用手填 |
-| ③ | 点「选择 IPA」→ 选中要授权的 IPA | 就是用户自己想加壳的那个 App |
-| ④ | 点「一键植入授权插件」 | 本地完成：解压→注入→写配置→打包 |
-| ⑤ | 点「自动签名并一键安装」⭐ | App 静默重签 + 拉起安装，客户全程不碰证书 |
-| ⑥ | 打开新 IPA → 输激活码 → 激活成功 | 输的是你后台发的码，之后自动放行 + 收远程公告 |
+| ③ | 点「选择要加插件的 IPA 文件」 | 就是用户自己想改造的那个 App |
+| ④ | 在插件区勾选要植入的插件（可全选） | 7 个插件任意组合，长按一行可改该插件的 JSON 配置 |
+| ⑤ | 点「一键注入所选插件」 | 本地完成：解压 → 逐个拷 dylib → 逐个改 Mach-O → 写配置 → 打包 |
+| ⑥ | 点「自动签名并一键安装」⭐ | App 静默重签 + 拉起安装，客户全程不碰证书 |
+| ⑦ | 打开新 IPA → 输激活码（若勾了授权防封） | 输的是你后台发的码，之后自动放行 + 收远程公告 |
 
-**客户全程只做 6 步、只手输一次激活码。** 签名和安装由「分发签名服务」（作者在系统设置里填一次地址）自动完成。
+**客户全程只做 7 步、只手输一次激活码。** 签名和安装由「分发签名服务」（作者在系统设置里填一次地址）自动完成。
+
+---
+
+## 四之二、内置 7 个插件（勾选即用）
+
+| 插件 | 产物 | 配置文件 | 作用 |
+| :--- | :--- | :--- | :--- |
+| 应用密码锁 | `AppLock.dylib` | `AppLockConfig.json` | 启动弹密码框，输对才进；错 5 次锁 30 秒 |
+| 去广告大全 | `AdBlock.dylib` | `AdBlockConfig.json` | 三层拦截（视图 / 请求 / WebView），覆盖 AdMob、穿山甲、优量汇、百度、快手、Mintegral、Inmobi、AppLovin 等 |
+| 授权防封 | `AuthGuard.dylib` | `AuthGuardConfig.json` | 本地授权码校验 + 设备绑定 + 防代理 / 防越狱 |
+| 品牌信息替换 | `BrandKit.dylib` | `BrandKitConfig.json` | 运行时替换域名、品牌名、App 显示名 |
+| 防调试防护 | `AntiDebug.dylib` | `AntiDebugConfig.json` | 检测 ptrace / Frida / 代理 / 越狱，可配强制退出 |
+| 超级防闪退 | `AntiCrash.dylib` | `AntiCrashConfig.json` | 八层兜底：拦 exit/abort、吞异常、集合与 KVC 保护、断言抑制 |
+| 滑动返回手势 | `SwipeBack.dylib` | `SwipeBackConfig.json` | 全屏左滑 / 右滑返回，弹窗下滑关闭，网页手势前进后退 |
+
+### 配置怎么改
+
+**方式一（推荐）**：壳 App 里**长按**某个插件行 → 弹出 JSON 编辑器 → 改完点保存。
+- 保存后该行会显示「· 已自定义」，下次注入自动带上。
+- 字段删掉会回落到插件内置默认值。
+
+**方式二**：注入前用「授权码 / 卡密」输入框填激活码，会自动写进 `AuthGuardConfig.json` 的 `license`。
+
+常用字段速查：
+
+```jsonc
+// AppLockConfig.json —— 密码锁
+{ "password": "1234", "prompt": "请输入访问密码", "max_fail": 5, "lock_seconds": 30, "remember": true }
+
+// AdBlockConfig.json —— 去广告，可按需关某一层
+{ "block_view": true, "block_request": true, "block_splash": true,
+  "block_reward": true, "block_web": true,
+  "class_keywords": ["你的私有广告类名"], "url_keywords": ["ads.xxx.com"] }
+
+// AuthGuardConfig.json —— 授权防封
+{ "license": "你的卡密", "bind_device": true, "block_proxy": true, "block_jailbreak": true }
+
+// BrandKitConfig.json —— 品牌替换
+{ "enable": true, "domain": "new.example.com", "brand_name": "新品牌", "display_name": "新App名" }
+
+// AntiCrashConfig.json —— 防闪退（全开，日志关）
+{ "swallow_ns_exception": true, "block_jailbreak": true, "block_debugger": true,
+  "block_suicide": true, "safe_collections": true, "safe_kvc": true,
+  "suppress_asserts": true, "log": false }
+
+// SwipeBackConfig.json —— 滑动返回
+{ "enable": true, "fullscreen": true, "swipe_left_back": true, "swipe_right_back": true,
+  "webview_gesture": true, "dismiss_modal": true, "tab_swipe": true, "haptic": true,
+  "edge_width": 0, "exclude_classes": [] }
+```
+
+### 注入后的 IPA 里有什么
+
+```
+Payload/目标App.app/
+├── Frameworks/AppLock.dylib          ← dyld 从这里加载（7 个都在）
+├── Plugins/AppLock.dat … SwipeBack.dat  ← 防重签剔除的备份副本
+├── AppLockConfig.json … SwipeBackConfig.json
+└── IPAVerifyConfig.plist              ← 授权密钥（加密存储）
+```
+
+主可执行文件的 `LC_LOAD_DYLIB` 会按勾选顺序逐个追加，形如
+`@executable_path/Frameworks/AppLock.dylib`。
 
 ### 分发签名服务怎么接（作者配置一次）
 
@@ -154,6 +224,23 @@ A：公开仓库的 Actions 有免费额度，个人用量完全够。
 | :--- | :--- | :--- |
 | `shell-app/` | 授权壳 App 源码 | GitHub 编译成壳 IPA |
 | `tweak/VerifyPlugin.m` | 验证插件（弹激活码、连后台、公告） | 编译成 dylib 内置进壳 App |
-| `server/` | 网站后台（发码/验码/管理） | 你部署到公网 |
+| `server/` | 网站后台 Node 版（发码/验码/管理） | 你部署到公网（二选一） |
+| `php-app/` | 网站后台 PHP+MySQL 版（线上 `ipa.shengka.net` 同款） | 你部署到公网（二选一） |
 | `ipa-injector/inject.py` | 服务端注入引擎（另一条省事路径） | 可选，命令行批量处理 |
-| `.github/workflows/build.yml` | 自动编译配置 | 上传 GitHub 后自动跑 |
+| `.github/workflows/build.yml` | 自动编译配置（任务名「编译授权壳 IPA」） | 上传 GitHub 后自动跑 |
+
+---
+
+## 七、授权验证流程（插件与后台之间发生了什么）
+
+> 这段讲清"输激活码后到底怎么判定的"，排障时很有用。插件源码在 `tweak/VerifyPlugin.m`，服务端逻辑见 `routes/verify.js`（Node）或 `php-app/routes/verify.php`（PHP）。
+
+1. **内置密钥**：`inject.py` 注入时把 `AppKey / AppSecret / ServerURL` 写进 App 内的 `IPAVerifyConfig.plist`（壳 App 里由用户填服务器与选应用后自动写入）。
+2. **弹窗取码**：插件从 `NSUserDefaults` 读缓存激活码；没有就弹输入框让玩家输入并缓存。
+3. **签名请求**：`POST /api/verify`，Header 带 `X-App-Key`、`X-Timestamp`（秒）、`X-Nonce`（UUID）、`X-Sign`；签名原文 `AppKey|激活码|UDID|Timestamp|Nonce`，用 AppSecret 做 HMAC-SHA256。
+4. **服务端四步校验**：① 签名与时间窗（300 秒内、nonce 未用过）→ ② 应用启用状态 → ③ 卡密存在/未冻结/未过期/属于本应用 → ④ UDID 设备绑定数未超上限。
+5. **放行与保活**：通过则返回 `valid:true` 与到期时间、公告；插件启动 60 秒心跳 `/api/heartbeat` 保活并收公告。
+6. **失败处理**：任一环节失败返回对应错误码（`1001`~`1008`），插件弹提示并清空本地激活码，连续 3 次失败自动退出。
+
+> 常见坑：换应用后 AppKey/AppSecret 变了、但 IPA 还是旧密钥 → 报 `1002 签名校验失败`，需重新注入。
+> 后台重置应用密钥（`regenerate`）后，所有已发出的 IPA 都要重新加壳。对接细节见 `docs/API.md`。
