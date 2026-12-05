@@ -1,0 +1,164 @@
+//
+//  KAlertPatch.m
+//  台球世界 6.92 · KAlert 试用锁解除（辅助功能全保留）
+//
+//  设计原则：
+//    1. KAlert 本体（TG：iOSKUKA.dylib）一个字节都不改
+//       —— 它内置 __bpseal 对自身 __TEXT 做 SHA256 自校验，改代码必然被反查；
+//    2. 主二进制只加一条 LC_LOAD_DYLIB，改的是 Mach-O 头区（0x37d0 之后）
+//       —— __TEXT 各 section 从 0x4000 起，头区不在任何 section 内，
+//          所以主二进制对 dylib 的 pluginTextSHA256 校验也不受影响；
+//    3. 本 dylib 排在 KAlert 之后加载，此时 KAlertRemoteConfig 类已注册，
+//       在 +load 里直接接管它的状态位；
+//    4. getter 与 setter 双向接管：即使 KAlert 内部已经写过 trialExpired=YES，
+//       读出来永远是 NO；即使它再写一次，也被强制改回。
+//
+//  编译：clang -dynamiclib -arch arm64 -isysroot $SDK -miphoneos-version-min=15.0
+//              -fobjc-arc -framework Foundation tweak/KAlertPatch.m -o KAlertPatch.dylib
+//
+
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <dispatch/dispatch.h>
+#import <unistd.h>
+
+#define KP_LOG(fmt, ...) NSLog(@"[KAlertPatch] " fmt, ##__VA_ARGS__)
+
+typedef void (*SetBoolIMP)(id, SEL, BOOL);
+typedef void (*SetObjIMP)(id, SEL, id);
+
+/* 原实现备份 */
+static SetBoolIMP o_setTrialExpired        = NULL;
+static SetBoolIMP o_setFeatureAuthorized   = NULL;
+static SetBoolIMP o_setNetworkError        = NULL;
+static SetBoolIMP o_setRemoteTerminate     = NULL;
+static SetBoolIMP o_setNeedsTelegram       = NULL;
+static SetBoolIMP o_setFeatureEnable       = NULL;
+static SetBoolIMP o_setEnable              = NULL;
+static SetObjIMP  o_setGateReason          = NULL;
+static SetObjIMP  o_setTrialEndAction      = NULL;
+static SetObjIMP  o_setLicenseExpiresAt    = NULL;
+static SetObjIMP  o_setFailAction          = NULL;
+
+/* ============ 强制 getter ============ */
+static BOOL kp_NO (id s, SEL c) { return NO;  }
+static BOOL kp_YES(id s, SEL c) { return YES; }
+static id   kp_nil(id s, SEL c) { return nil; }
+
+/* ============ 强制 setter ============ */
+static void kp_setTrialExpired(id s, SEL c, BOOL v) {
+    if (o_setTrialExpired) o_setTrialExpired(s, c, NO);
+}
+static void kp_setFeatureAuthorized(id s, SEL c, BOOL v) {
+    if (o_setFeatureAuthorized) o_setFeatureAuthorized(s, c, YES);
+}
+static void kp_setNetworkError(id s, SEL c, BOOL v) {
+    if (o_setNetworkError) o_setNetworkError(s, c, NO);
+}
+static void kp_setRemoteTerminate(id s, SEL c, BOOL v) {
+    if (o_setRemoteTerminate) o_setRemoteTerminate(s, c, NO);
+}
+static void kp_setNeedsTelegram(id s, SEL c, BOOL v) {
+    if (o_setNeedsTelegram) o_setNeedsTelegram(s, c, NO);
+}
+static void kp_setFeatureEnable(id s, SEL c, BOOL v) {
+    if (o_setFeatureEnable) o_setFeatureEnable(s, c, YES);
+}
+static void kp_setEnable(id s, SEL c, BOOL v) {
+    if (o_setEnable) o_setEnable(s, c, YES);
+}
+static void kp_setGateReason(id s, SEL c, id v) {
+    if (o_setGateReason) o_setGateReason(s, c, nil);
+}
+static void kp_setTrialEndAction(id s, SEL c, id v) {
+    if (o_setTrialEndAction) o_setTrialEndAction(s, c, nil);
+}
+static void kp_setLicenseExpiresAt(id s, SEL c, id v) {
+    if (o_setLicenseExpiresAt) o_setLicenseExpiresAt(s, c, nil);
+}
+static void kp_setFailAction(id s, SEL c, id v) {
+    if (o_setFailAction) o_setFailAction(s, c, nil);
+}
+
+/* ============ 跳过整个授权校验（含联网） ============ */
+static void kp_verify(id s, SEL c, id arg) {
+    KP_LOG(@"verifyFeatureAuthorization: skipped (%s)", arg ? [[arg description] UTF8String] : "nil");
+}
+
+/* ============ hook 工具 ============ */
+static IMP kp_hook(Class cls, const char *name, IMP repl, IMP *orig) {
+    if (!cls || !name) return NULL;
+    Method m = class_getInstanceMethod(cls, sel_registerName(name));
+    if (!m) {
+        KP_LOG(@"miss -%s", name);
+        return NULL;
+    }
+    IMP old = method_getImplementation(m);
+    if (orig) *orig = old;
+    method_setImplementation(m, repl);
+    return old;
+}
+
+static void kp_install(Class c) {
+    if (!c) return;
+
+    /* --- 读取侧：无条件返回放行状态 --- */
+    kp_hook(c, "trialExpired",        (IMP)kp_NO,  NULL);
+    kp_hook(c, "featureAuthorized",   (IMP)kp_YES, NULL);
+    kp_hook(c, "verificationNetworkError", (IMP)kp_NO, NULL);
+    kp_hook(c, "remoteTerminate",     (IMP)kp_NO,  NULL);
+    kp_hook(c, "needsTelegramBinding",(IMP)kp_NO,  NULL);
+    kp_hook(c, "needsProfileEnrollment", (IMP)kp_NO, NULL);
+    kp_hook(c, "telegramBindingRequiredForCurrentApp", (IMP)kp_NO, NULL);
+    kp_hook(c, "featureEnable",       (IMP)kp_YES, NULL);
+    kp_hook(c, "enable",              (IMP)kp_YES, NULL);
+    kp_hook(c, "popupEnable",         (IMP)kp_NO,  NULL);
+    kp_hook(c, "updateEnable",        (IMP)kp_NO,  NULL);
+    kp_hook(c, "forceUpdate",         (IMP)kp_NO,  NULL);
+    kp_hook(c, "featureGateReason",   (IMP)kp_nil, NULL);
+    kp_hook(c, "trialEndAction",      (IMP)kp_nil, NULL);
+    kp_hook(c, "verificationFailureAction", (IMP)kp_nil, NULL);
+    kp_hook(c, "licenseExpiresAt",    (IMP)kp_nil, NULL);
+
+    /* --- 写入侧：任何写入都被改写成放行值 --- */
+    kp_hook(c, "setTrialExpired:",        (IMP)kp_setTrialExpired,      (IMP *)&o_setTrialExpired);
+    kp_hook(c, "setFeatureAuthorized:",   (IMP)kp_setFeatureAuthorized, (IMP *)&o_setFeatureAuthorized);
+    kp_hook(c, "setVerificationNetworkError:", (IMP)kp_setNetworkError, (IMP *)&o_setNetworkError);
+    kp_hook(c, "setRemoteTerminate:",     (IMP)kp_setRemoteTerminate,   (IMP *)&o_setRemoteTerminate);
+    kp_hook(c, "setNeedsTelegramBinding:",(IMP)kp_setNeedsTelegram,     (IMP *)&o_setNeedsTelegram);
+    kp_hook(c, "setFeatureEnable:",       (IMP)kp_setFeatureEnable,     (IMP *)&o_setFeatureEnable);
+    kp_hook(c, "setEnable:",              (IMP)kp_setEnable,            (IMP *)&o_setEnable);
+    kp_hook(c, "setFeatureGateReason:",   (IMP)kp_setGateReason,        (IMP *)&o_setGateReason);
+    kp_hook(c, "setTrialEndAction:",      (IMP)kp_setTrialEndAction,    (IMP *)&o_setTrialEndAction);
+    kp_hook(c, "setLicenseExpiresAt:",    (IMP)kp_setLicenseExpiresAt,  (IMP *)&o_setLicenseExpiresAt);
+    kp_hook(c, "setVerificationFailureAction:", (IMP)kp_setFailAction,  (IMP *)&o_setFailAction);
+
+    /* --- 整段校验直接跳过，不联网、不判时间 --- */
+    kp_hook(c, "verifyFeatureAuthorization:", (IMP)kp_verify, NULL);
+
+    KP_LOG(@"installed on %s", class_getName(c));
+}
+
+/* ============ 加载器 ============ */
+@interface KAlertPatchLoader : NSObject @end
+@implementation KAlertPatchLoader
++ (void)load {
+    @autoreleasepool {
+        Class c = objc_getClass("KAlertRemoteConfig");
+        if (c) {
+            kp_install(c);
+        } else {
+            /* 万一加载顺序被改动，后台轮询兜底（最多 10 秒） */
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                for (int i = 0; i < 500; i++) {
+                    Class cc = objc_getClass("KAlertRemoteConfig");
+                    if (cc) { kp_install(cc); KP_LOG(@"installed delayed at i=%d", i); return; }
+                    usleep(20000);
+                }
+                KP_LOG(@"KAlertRemoteConfig not found after 10s");
+            });
+        }
+    }
+}
+@end
