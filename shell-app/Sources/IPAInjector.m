@@ -179,9 +179,6 @@ static NSError *iErr(NSString *msg) {
 
             [injected addObject:name];
         }
-        // 保留一份 .dat 到目标 App 根目录，防止目标 IPA 后续被重签时再次剔除
-        NSString *dstDat = [appBundle stringByAppendingPathComponent:@"VerifyPlugin.dat"];
-        [[NSFileManager defaultManager] copyItemAtPath:srcDylib toPath:dstDat error:nil];
 
         if (!injected.count) {
             if (error) *error = iErr([NSString stringWithFormat:
