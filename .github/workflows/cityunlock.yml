@@ -1,0 +1,75 @@
+name: 编译 CityUnlock
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tweak/CityUnlock.m'
+      - '.github/workflows/cityunlock.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示工具链
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 编译 CityUnlock.dylib
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p out
+          clang -dynamiclib \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=15.0 \
+            -fobjc-arc \
+            -O2 \
+            -framework Foundation \
+            tweak/CityUnlock.m \
+            -o out/CityUnlock.dylib
+          file out/CityUnlock.dylib
+          otool -L out/CityUnlock.dylib
+
+      - name: ad-hoc 签名
+        run: codesign -f -s - out/CityUnlock.dylib && codesign -dv out/CityUnlock.dylib 2>&1 | head -5
+
+      - name: 校验 Mach-O 与关键符号
+        run: |
+          set -e
+          python3 - <<'PY'
+          import struct
+          b = open('out/CityUnlock.dylib','rb').read()
+          magic = struct.unpack_from('<I', b, 0)[0]
+          assert magic == 0xfeedfacf, hex(magic)
+          ncmds = struct.unpack_from('<I', b, 16)[0]
+          off = 32
+          libs = []
+          for _ in range(ncmds):
+              cmd, size = struct.unpack_from('<II', b, off)
+              if cmd in (0xC, 0xD, 0x80000018):
+                  no = struct.unpack_from('<I', b, off+8)[0]
+                  libs.append(b[off+no:off+size].split(b'\0')[0].decode())
+              off += size
+          print('size', len(b))
+          print('deps', libs)
+          for s in (b'_dyld_get_image_vmaddr_slide', b'vm_protect',
+                    b'sys_icache_invalidate', b'CityUnlock'):
+              assert s in b, 'missing '+s.decode()
+          # 关键：内联补丁字节必须存在于 dylib 常量区
+          assert bytes.fromhex('00008052c0035fd6') in b, 'missing patch bytes'
+          print('OK')
+          PY
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: CityUnlock
+          path: out/CityUnlock.dylib
+          if-no-files-found: error
