@@ -136,13 +136,17 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         if (self.saveScheduled) return;
         self.saveScheduled = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                       dispatch_get_main_queue(), ^{
             [self flush];
         });
     }
 }
 
 - (void)flush {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self flush]; });
+        return;
+    }
     @synchronized (self.lock) {
         self.saveScheduled = NO;
         NSMutableArray *ws = [NSMutableArray arrayWithCapacity:self.words.count];

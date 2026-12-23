@@ -1,5 +1,8 @@
 #import "KeyboardViewController.h"
 #import <objc/runtime.h>
+#import <signal.h>
+#import <fcntl.h>
+#import <unistd.h>
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
@@ -62,10 +65,38 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL layingOut;
 @end
 
+static char gIMECrashPath[512] = {0};
+
+static void imeWriteCrashText(const char *text) {
+    if (!gIMECrashPath[0] || !text) return;
+    int fd = open(gIMECrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    size_t len = strlen(text);
+    if (len > 6000) len = 6000;
+    (void)write(fd, text, len);
+    close(fd);
+}
+
+static void imeSignalHandler(int sig) {
+    char msg[128];
+    int n = snprintf(msg, sizeof(msg), "SIGNAL=%d\n", sig);
+    if (n > 0) imeWriteCrashText(msg);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static NSString *imeReadCrashText(void) {
+    if (!gIMECrashPath[0]) return @"";
+    NSData *d = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:gIMECrashPath]];
+    if (!d) return @"";
+    return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"";
+}
+
 static void imeUncaughtExceptionHandler(NSException *exception) {
     NSString *reason = [NSString stringWithFormat:@"%@: %@\n%@",
                         exception.name, exception.reason,
                         [exception.callStackSymbols componentsJoinedByString:@"\n"]];
+    imeWriteCrashText(reason.UTF8String);
     NSArray *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = [paths.firstObject stringByAppendingPathComponent:@"JiyueIME"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -77,12 +108,29 @@ static void imeUncaughtExceptionHandler(NSException *exception) {
 @implementation KeyboardViewController
 
 + (void)load {
+    @try {
+        NSString *cache = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
+        if (cache.length) {
+            NSString *dir = [cache stringByAppendingPathComponent:@"JiyueIME"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *path = [dir stringByAppendingPathComponent:@"last_crash.txt"];
+            const char *utf8 = path.UTF8String;
+            if (utf8) strncpy(gIMECrashPath, utf8, sizeof(gIMECrashPath) - 1);
+        }
+    } @catch (NSException *e) {
+        (void)e;
+    }
     NSSetUncaughtExceptionHandler(&imeUncaughtExceptionHandler);
+    signal(SIGABRT, imeSignalHandler);
+    signal(SIGSEGV, imeSignalHandler);
+    signal(SIGBUS, imeSignalHandler);
+    signal(SIGFPE, imeSignalHandler);
+    signal(SIGILL, imeSignalHandler);
 }
 
 - (void)viewDidLoad {
-    [super viewDidLoad];
     @try {
+        [super viewDidLoad];
         [self buildKeyboardUI];
     } @catch (NSException *e) {
         imeUncaughtExceptionHandler(e);
@@ -164,18 +212,32 @@ static void imeUncaughtExceptionHandler(NSException *exception) {
     lab.textColor = [UIColor labelColor];
     [self.view addSubview:lab];
 
+    NSString *crash = imeReadCrashText();
+    if (crash.length) {
+        UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(10, 36, W - 20, MAX(40, H - 100))];
+        tv.text = crash;
+        tv.font = [UIFont systemFontOfSize:10];
+        tv.textColor = [UIColor systemRedColor];
+        tv.backgroundColor = [UIColor clearColor];
+        tv.editable = NO;
+        tv.scrollEnabled = YES;
+        [self.view addSubview:tv];
+        lab.text = @"极跃输入法 · 安全模式（已记录崩溃原因）";
+    }
+
     NSArray *titles = @[@"切换", @"空格", @"删除", @"回车"];
     CGFloat gap = 6, side = 8;
     CGFloat bw = (W - 2 * side - 3 * gap) / 4.0;
+    CGFloat by = crash.length ? (H - 54) : 60.0;
     for (NSInteger i = 0; i < titles.count; i++) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-        b.frame = CGRectMake(side + i * (bw + gap), 60, bw, 44);
+        b.frame = CGRectMake(side + i * (bw + gap), by, bw, 44);
         b.backgroundColor = [UIColor whiteColor];
         b.layer.cornerRadius = 6;
         b.tag = 9000 + i;
         [b setTitle:titles[i] forState:UIControlStateNormal];
         if (i == 0) {
-            [b addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventTouchUpInside];
+            [b addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventAllTouchEvents];
         } else {
             [b addTarget:self action:@selector(fallbackKey:) forControlEvents:UIControlEventTouchUpInside];
         }
@@ -441,6 +503,17 @@ static void imeUncaughtExceptionHandler(NSException *exception) {
         brand.textColor = sk.accent;
         [sv addSubview:brand];
         x += 60;
+
+        NSString *crash = imeReadCrashText();
+        if (crash.length) {
+            NSString *firstLine = [[crash componentsSeparatedByString:@"\n"] firstObject] ?: @"";
+            UILabel *cl = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
+            cl.text = [NSString stringWithFormat:@"上次异常：%@", firstLine];
+            cl.font = [UIFont boldSystemFontOfSize:11];
+            cl.textColor = [UIColor systemRedColor];
+            [sv addSubview:cl];
+            x += 310;
+        }
 
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
@@ -886,7 +959,7 @@ static void imeUncaughtExceptionHandler(NSException *exception) {
     CGFloat x = side;
     self.nextKeyboardButton = [self makeKey:@"切换" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
     [self.nextKeyboardButton removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
-    [self.nextKeyboardButton addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventTouchUpInside];
+    [self.nextKeyboardButton addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventAllTouchEvents];
     x += unit + gap;
 
     if (handwriting) {

@@ -65,7 +65,9 @@ echo "扩展最低系统: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion'
 echo "扩展 PointID: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
 PRINCIPAL="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST")"
 echo "扩展 PrincipalClass: $PRINCIPAL"
-echo "扩展 PrimaryCategory: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrimaryCategory' "$EXT_PLIST")"
+echo "扩展 PrimaryLanguage: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrimaryLanguage' "$EXT_PLIST")"
+echo "扩展 IsASCIICapable: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:IsASCIICapable' "$EXT_PLIST")"
+echo "扩展 PrefersRightToLeft: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrefersRightToLeft' "$EXT_PLIST")"
 echo "扩展 RequestsOpenAccess: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess' "$EXT_PLIST")"
 
 strings "$EXT/JiyueKeyboard" | grep -q "$PRINCIPAL" || { echo "扩展入口类 $PRINCIPAL 未编入二进制"; exit 1; }
