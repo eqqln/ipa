@@ -11,6 +11,8 @@ on:
       - 'shell-app/**'
       - 'admin-app/**'
       - 'tweak/VerifyPlugin.m'
+      - 'tweak/AppLock/**'
+      - 'tweak/BrandKit/**'
       - '.github/workflows/build_all.yml'
 
 jobs:
@@ -26,6 +28,26 @@ jobs:
 
       - name: 查看 Xcode 版本
         run: xcodebuild -version
+
+      - name: 从源码编译 AppLock 全屏密码锁 / BrandKit 品牌替换 dylib
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          P="shell-app/Resources/Plugins"
+          echo "--- AppLock (全屏遮罩 + 首次设密 + 改密设置) ---"
+          clang -dynamiclib -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 \
+            -fobjc-arc -O2 \
+            -framework Foundation -framework UIKit -framework QuartzCore \
+            -framework Security -framework LocalAuthentication -framework AudioToolbox \
+            -framework CoreGraphics \
+            tweak/AppLock/*.m -o "$P/AppLock.dylib"
+          echo "--- BrandKit (运行时替换域名/品牌/显示名) ---"
+          clang -dynamiclib -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 \
+            -fobjc-arc -O2 \
+            -framework Foundation -framework UIKit \
+            tweak/BrandKit/BrandKit.m -o "$P/BrandKit.dylib"
+          ls -lh "$P/AppLock.dylib" "$P/BrandKit.dylib"
+          file "$P/AppLock.dylib" "$P/BrandKit.dylib"
 
       - name: 校验 7 个内置插件为 arm64 Mach-O
         run: |
