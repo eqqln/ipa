@@ -63,10 +63,12 @@ echo "扩展 BundleID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' 
 echo "扩展 PackageType: $(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")"
 echo "扩展最低系统: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$EXT_PLIST")"
 echo "扩展 PointID: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
-echo "扩展 PrincipalClass: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST")"
+PRINCIPAL="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST")"
+echo "扩展 PrincipalClass: $PRINCIPAL"
 echo "扩展 PrimaryCategory: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrimaryCategory' "$EXT_PLIST")"
 echo "扩展 RequestsOpenAccess: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess' "$EXT_PLIST")"
 
+strings "$EXT/JiyueKeyboard" | grep -q "$PRINCIPAL" || { echo "扩展入口类 $PRINCIPAL 未编入二进制"; exit 1; }
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")" = "XPC!" || { echo "扩展 PackageType 错误"; exit 1; }
 test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")" = "com.apple.keyboard-service" || { echo "扩展注册点错误"; exit 1; }
 HOST_BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"

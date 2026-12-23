@@ -66,20 +66,34 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     if (groupURL) {
         base = [groupURL URLByAppendingPathComponent:@"Library/Application Support" isDirectory:YES];
         self.usesAppGroup = YES;
-    } else {
-        base = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"] isDirectory:YES];
+    }
+    if (!base) {
+        NSArray *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask];
+        base = caches.firstObject;
+        self.usesAppGroup = NO;
+    }
+    if (!base) {
+        base = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
         self.usesAppGroup = NO;
     }
     NSURL *dir = [base URLByAppendingPathComponent:@"JiyueIME" isDirectory:YES];
+    if (!dir) {
+        dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JiyueIME"] isDirectory:YES];
+    }
     [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    self.storageURL = [dir URLByAppendingPathComponent:@"memory.json"];
+    NSURL *file = [dir URLByAppendingPathComponent:@"memory.json"];
+    if (!file) {
+        file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JiyueIME/memory.json"]];
+    }
+    self.storageURL = file;
 }
 
 - (NSString *)storagePath {
-    return self.storageURL.path;
+    return self.storageURL.path ?: @"";
 }
 
 - (void)load {
+    if (!self.storageURL) return;
     NSData *data = [NSData dataWithContentsOfURL:self.storageURL options:0 error:nil];
     if (!data || data.length == 0) return;
     NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -140,6 +154,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
             [ps addObject:@{@"p": r.prev, @"n": r.next, @"h": @(r.hits), @"s": @(r.seq)}];
         }
         NSDictionary *root = @{@"v": @3, @"seq": @(self.sequence), @"skin": @(self.skinIndex), @"words": ws, @"pairs": ps};
+        if (!self.storageURL) return;
         NSError *err = nil;
         NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
         if (!data) return;

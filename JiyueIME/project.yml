@@ -40,8 +40,8 @@ targets:
         CFBundleExecutable: JiyueIME
         CFBundlePackageType: APPL
         CFBundleIdentifier: com.jiyue.ime2026
-        CFBundleShortVersionString: "1.2.1"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "1.3.0"
+        CFBundleVersion: "7"
         MinimumOSVersion: "13.0"
         UIDeviceFamily: [1, 2]
         UILaunchScreen: {}
@@ -62,7 +62,6 @@ targets:
     settings:
       PRODUCT_NAME: JiyueIME
       PRODUCT_BUNDLE_IDENTIFIER: com.jiyue.ime2026
-      CODE_SIGN_ENTITLEMENTS: JiyueIME.entitlements
       CODE_SIGNING_ALLOWED: NO
       CODE_SIGNING_REQUIRED: NO
       CODE_SIGN_IDENTITY: ""
@@ -86,8 +85,8 @@ targets:
         CFBundleExecutable: JiyueKeyboard
         CFBundlePackageType: XPC!
         CFBundleIdentifier: com.jiyue.ime2026.keyboard
-        CFBundleShortVersionString: "1.2.1"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "1.3.0"
+        CFBundleVersion: "7"
         MinimumOSVersion: "13.0"
         NSMicrophoneUsageDescription: "极跃输入法需要麦克风权限，用于在键盘内直接语音输入"
         NSSpeechRecognitionUsageDescription: "极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用"
@@ -96,12 +95,11 @@ targets:
             PrimaryCategory: NSExtensionCategoryKeyboard
             RequestsOpenAccess: YES
           NSExtensionPointIdentifier: com.apple.keyboard-service
-          NSExtensionPrincipalClass: JiyueKeyboard.KeyboardViewController
+          NSExtensionPrincipalClass: KeyboardViewController
     settings:
       PRODUCT_NAME: JiyueKeyboard
       PRODUCT_MODULE_NAME: JiyueKeyboard
       PRODUCT_BUNDLE_IDENTIFIER: com.jiyue.ime2026.keyboard
-      CODE_SIGN_ENTITLEMENTS: JiyueKeyboard.entitlements
       CODE_SIGNING_ALLOWED: NO
       CODE_SIGNING_REQUIRED: NO
       CODE_SIGN_IDENTITY: ""

@@ -59,12 +59,38 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL skinPickerOpen;
 @property (nonatomic, assign) NSInteger selectedCandidateIndex;
 @property (nonatomic, assign) BOOL abcSelectMode;
+@property (nonatomic, assign) BOOL layingOut;
 @end
+
+static void imeUncaughtExceptionHandler(NSException *exception) {
+    NSString *reason = [NSString stringWithFormat:@"%@: %@\n%@",
+                        exception.name, exception.reason,
+                        [exception.callStackSymbols componentsJoinedByString:@"\n"]];
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    NSString *dir = [paths.firstObject stringByAppendingPathComponent:@"JiyueIME"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [reason writeToFile:[dir stringByAppendingPathComponent:@"last_crash.txt"]
+             atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSLog(@"[JiyueIME] 键盘异常：%@", reason);
+}
 
 @implementation KeyboardViewController
 
++ (void)load {
+    NSSetUncaughtExceptionHandler(&imeUncaughtExceptionHandler);
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
+    @try {
+        [self buildKeyboardUI];
+    } @catch (NSException *e) {
+        imeUncaughtExceptionHandler(e);
+        [self installFallbackUI];
+    }
+}
+
+- (void)buildKeyboardUI {
     self.mode = IMEKeyboardModeChinese9;
     self.candidateSource = IMECandidateSourceNone;
     self.composing = @"";
@@ -124,6 +150,49 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self reloadCandidates];
 }
 
+- (void)installFallbackUI {
+    for (UIView *v in self.view.subviews) [v removeFromSuperview];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
+    CGFloat H = 260.0;
+    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:H];
+    self.heightConstraint.active = YES;
+
+    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
+    lab.text = @"极跃输入法 · 安全模式";
+    lab.font = [UIFont boldSystemFontOfSize:14];
+    lab.textColor = [UIColor labelColor];
+    [self.view addSubview:lab];
+
+    NSArray *titles = @[@"切换", @"空格", @"删除", @"回车"];
+    CGFloat gap = 6, side = 8;
+    CGFloat bw = (W - 2 * side - 3 * gap) / 4.0;
+    for (NSInteger i = 0; i < titles.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(side + i * (bw + gap), 60, bw, 44);
+        b.backgroundColor = [UIColor whiteColor];
+        b.layer.cornerRadius = 6;
+        b.tag = 9000 + i;
+        [b setTitle:titles[i] forState:UIControlStateNormal];
+        if (i == 0) {
+            [b addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventTouchUpInside];
+        } else {
+            [b addTarget:self action:@selector(fallbackKey:) forControlEvents:UIControlEventTouchUpInside];
+        }
+        [self.view addSubview:b];
+    }
+    self.layingOut = YES;
+}
+
+- (void)fallbackKey:(UIButton *)sender {
+    switch (sender.tag) {
+        case 9001: [self.textDocumentProxy insertText:@" "]; break;
+        case 9002: [self.textDocumentProxy deleteBackward]; break;
+        case 9003: [self.textDocumentProxy insertText:@"\n"]; break;
+        default: break;
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self layoutAll];
@@ -151,57 +220,64 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (void)layoutAll {
-    CGFloat W = self.view.bounds.size.width;
-    CGFloat bottom = self.view.safeAreaInsets.bottom;
-    CGRect screen = [UIScreen mainScreen].bounds;
-    BOOL landscape = screen.size.width > screen.size.height ||
-                     self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact;
-    BOOL compact = W < 370.0;
-    BOOL wide = W > 430.0;
-    BOOL tablet = W >= 600.0;
+    if (self.layingOut || !self.topScroll) return;
+    self.layingOut = YES;
+    @try {
+        CGFloat W = self.view.bounds.size.width;
+        if (W <= 0) W = 320.0;
+        CGFloat bottom = self.view.safeAreaInsets.bottom;
+        BOOL landscape = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ||
+                         (self.view.bounds.size.width > self.view.bounds.size.height);
+        BOOL compact = W < 370.0;
+        BOOL wide = W > 430.0;
+        BOOL tablet = W >= 600.0;
 
-    if (landscape) {
-        self.topBarHeight = 32.0;
-        self.candidateHeight = 38.0;
-        self.modeBarHeight = 26.0;
-        self.keyGap = compact ? 2.0 : 4.0;
-        self.keySide = compact ? 2.0 : 4.0;
-    } else {
-        self.topBarHeight = compact ? 34.0 : kTopBarHeight;
-        self.candidateHeight = compact ? 42.0 : kCandidateHeight;
-        self.modeBarHeight = compact ? 28.0 : kModeBarHeight;
-        self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
-        self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+        if (landscape) {
+            self.topBarHeight = 32.0;
+            self.candidateHeight = 38.0;
+            self.modeBarHeight = 26.0;
+            self.keyGap = compact ? 2.0 : 4.0;
+            self.keySide = compact ? 2.0 : 4.0;
+        } else {
+            self.topBarHeight = compact ? 34.0 : kTopBarHeight;
+            self.candidateHeight = compact ? 42.0 : kCandidateHeight;
+            self.modeBarHeight = compact ? 28.0 : kModeBarHeight;
+            self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
+            self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+        }
+        self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
+        CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
+
+        CGFloat baseH = tablet ? (landscape ? 250.0 : 330.0)
+                      : (compact ? (landscape ? 196.0 : 266.0)
+                                 : (wide ? (landscape ? 214.0 : 320.0)
+                                         : (landscape ? 204.0 : kBaseKeyboardHeight)));
+        CGFloat targetH = baseH + bottom;
+        if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
+            self.heightConstraint.constant = targetH;
+            [self.view setNeedsLayout];
+        }
+        CGFloat H = baseH;
+        CGFloat y1 = self.topBarHeight;
+        CGFloat y2 = y1 + self.candidateHeight;
+        CGFloat y3 = y2 + 1.0;
+        CGFloat y4 = y3 + self.modeBarHeight;
+        CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
+
+        self.topScroll.frame = CGRectMake(self.sidePad, 0, innerW, self.topBarHeight);
+        self.candidateScroll.frame = CGRectMake(self.sidePad, y1, innerW, self.candidateHeight);
+        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, y2, innerW, 1.0);
+        self.modeBar.frame = CGRectMake(self.sidePad, y3, innerW, self.modeBarHeight);
+        self.keysContainer.frame = CGRectMake(self.sidePad, ky, innerW, MAX(96.0, H - ky));
+        self.skinStrip.frame = CGRectMake(self.sidePad, y4, innerW, kSkinStripHeight);
+        self.skinStrip.hidden = !self.skinPickerOpen;
+
+        [self applySkin];
+    } @catch (NSException *e) {
+        imeUncaughtExceptionHandler(e);
+    } @finally {
+        self.layingOut = NO;
     }
-    self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
-    CGFloat innerW = W - 2.0 * self.sidePad;
-
-    CGFloat baseH = tablet ? (landscape ? 250.0 : 330.0)
-                  : (compact ? (landscape ? 196.0 : 266.0)
-                             : (wide ? (landscape ? 214.0 : 320.0)
-                                     : (landscape ? 204.0 : kBaseKeyboardHeight)));
-    CGFloat targetH = baseH + bottom;
-    if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
-        self.heightConstraint.constant = targetH;
-        [self.view setNeedsLayout];
-        [self.view layoutIfNeeded];
-    }
-    CGFloat H = self.view.bounds.size.height;
-    CGFloat y1 = self.topBarHeight;
-    CGFloat y2 = y1 + self.candidateHeight;
-    CGFloat y3 = y2 + 1.0;
-    CGFloat y4 = y3 + self.modeBarHeight;
-    CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
-
-    self.topScroll.frame = CGRectMake(self.sidePad, 0, innerW, self.topBarHeight);
-    self.candidateScroll.frame = CGRectMake(self.sidePad, y1, innerW, self.candidateHeight);
-    [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, y2, innerW, 1.0);
-    self.modeBar.frame = CGRectMake(self.sidePad, y3, innerW, self.modeBarHeight);
-    self.keysContainer.frame = CGRectMake(self.sidePad, ky, innerW, MAX(96.0, H - ky));
-    self.skinStrip.frame = CGRectMake(self.sidePad, y4, innerW, kSkinStripHeight);
-    self.skinStrip.hidden = !self.skinPickerOpen;
-
-    [self applySkin];
 }
 
 #pragma mark - 皮肤
