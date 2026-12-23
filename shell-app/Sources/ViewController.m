@@ -137,6 +137,9 @@
     // 插件多选区
     [self buildPluginSection:&y W:W pad:pad];
 
+    UIButton *authBtn = [self makeButtonTitle:@"🔐 添加授权码（一键导出带激活验证的 IPA）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.55 green:0.20 blue:0.75 alpha:1]];
+    [authBtn addTarget:self action:@selector(addAuthOnly) forControlEvents:UIControlEventTouchUpInside];
+
     self.injectBtn = [self makeButtonTitle:@"⑤ 一键注入所选插件" y:&y W:W pad:pad color:[UIColor colorWithRed:0.85 green:0.45 blue:0.1 alpha:1]];
     [self.injectBtn addTarget:self action:@selector(injectIPA) forControlEvents:UIControlEventTouchUpInside];
 
@@ -261,7 +264,7 @@
     for (NSDictionary *p in all) self.pluginOn[p[@"key"]] = @(target);
     [self savePluginState];
     [self refreshPluginUI];
-    [self log:target ? @"➕ 已全选 7 个插件" : @"➖ 已全部取消"];
+    [self log:target ? @"➕ 已全选全部插件" : @"➖ 已全部取消"];
 }
 
 - (void)savePluginState {
@@ -284,8 +287,8 @@
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSArray *keys = [ud arrayForKey:kStoredPluginsKey];
     if (!keys) {
-        // 首次：默认只勾授权防封（保证激活链路可用）
-        self.pluginOn[@"authguard"] = @YES;
+        // 首次：默认勾选「添加授权码」，保证成品打开必须输入激活码
+        self.pluginOn[@"verify"] = @YES;
     } else {
         for (NSString *k in keys) self.pluginOn[k] = @YES;
     }
@@ -314,6 +317,10 @@
     if (i < 0 || i >= (NSInteger)all.count) return;
 
     NSDictionary *p = all[i];
+    if ([p[@"key"] isEqualToString:@"verify"]) {
+        [self log:@"🔐 授权验证插件的配置由 AppKey / AppSecret / 服务器地址统一生成，无需编辑 JSON"];
+        return;
+    }
     NSDictionary *cur = [self configForPlugin:p];
     __weak typeof(self) weak = self;
     [ConfigEditor presentFrom:self
@@ -475,6 +482,28 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     self.ipaPath = dst;
     self.ipaLabel.text = [NSString stringWithFormat:@"已选：%@ (%.1f MB)", name, data.length / 1024.0 / 1024.0];
     [self log:[NSString stringWithFormat:@"✅ 已选择 IPA：%@", name]];
+}
+
+#pragma mark - 添加授权码（一键）
+- (void)addAuthOnly {
+    if (!self.ipaPath) { [self log:@"⚠️ 请先选择要添加授权的 IPA（③ 区）"]; return; }
+    NSString *key = self.pickedAppKey.length ? self.pickedAppKey : (self.customKeyField.text ?: @"");
+    NSString *sec = self.pickedAppSecret.length ? self.pickedAppSecret : (self.customSecretField.text ?: @"");
+    NSString *srv = self.serverField.text ?: @"";
+    if (!key.length || !srv.length) {
+        [self log:@"⚠️ 添加授权需要 AppKey 和验证服务器地址，请先在上方连接后台或手动填写"];
+        return;
+    }
+    if (!sec.length) {
+        [self log:@"⚠️ 请填写 AppSecret（后台「应用管理」里复制），否则授权签名校验会失败"];
+        return;
+    }
+    for (NSString *k in self.pluginOn.allKeys) self.pluginOn[k] = @NO;
+    self.pluginOn[@"verify"] = @YES;
+    [self savePluginState];
+    [self refreshPluginUI];
+    [self log:@"🔐 仅植入「授权验证插件」，写入加密的 IPAVerifyConfig.plist"];
+    [self injectIPA];
 }
 
 #pragma mark - 注入

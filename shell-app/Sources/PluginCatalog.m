@@ -86,6 +86,12 @@
                                 @"suppress_asserts": @YES,
                                 @"log": @NO } },
 
+          @{ @"key": @"verify",
+             @"name": @"🔐 添加授权码（激活验证）",
+             @"desc": @"打开成品必须输入你的激活码，通过 ipa.shengka.net 网络验证",
+             @"file": @"VerifyPlugin.dylib",
+             @"config": @"" },
+
           @{ @"key": @"swipeback",
              @"name": @"滑动返回手势",
              @"desc": @"全屏左滑 / 右滑返回，弹窗下滑关闭，网页手势前进后退",
@@ -145,6 +151,7 @@
         [bundle stringByAppendingPathComponent:[@"Plugins/" stringByAppendingString:file]],
         [bundle stringByAppendingPathComponent:
             [NSString stringWithFormat:@"Plugins/%@.dat", base]],
+        [bundle stringByAppendingPathComponent:[@"Frameworks/" stringByAppendingString:file]],
         [bundle stringByAppendingPathComponent:file],
         [bundle stringByAppendingPathComponent:[base stringByAppendingString:@".dat"]],
         [unz stringByAppendingPathComponent:file],
