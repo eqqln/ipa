@@ -91,10 +91,18 @@ test "$OPEN_ACCESS" = "false" || { echo "标准版 RequestsOpenAccess 必须为 
 cd "$BUILD"
 zip -qry JiyueIME.ipa Payload
 
-# 同源编译产出「完全访问版」：供证书/描述文件支持 App Group 的设备开启键盘内语音输入
+# 同源编译产出「完全访问版」：独立 BundleID，避免与标准版撞包后键盘列表里不出现；开启 RequestsOpenAccess 支持键盘内语音
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.jiyue.ime2026.full' "$APP_PLIST"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 极跃输入法·完全访问' "$APP_PLIST"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.jiyue.ime2026.full.keyboard' "$EXT_PLIST"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 极跃输入法·完全访问' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Set :NSExtension:NSExtensionAttributes:RequestsOpenAccess true' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string 极跃输入法需要麦克风权限，用于在键盘内直接语音输入' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Add :NSSpeechRecognitionUsageDescription string 极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用' "$EXT_PLIST"
+FULL_HOST="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
+FULL_EXT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
+case "$FULL_EXT" in "$FULL_HOST".*) ;; *) echo "完全访问版扩展 BundleID 未以宿主开头"; exit 1;; esac
+echo "完全访问版 宿主=$FULL_HOST 扩展=$FULL_EXT 显示名=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$EXT_PLIST")"
 zip -qry JiyueIME_完全访问.ipa Payload
 
 echo "===== [5/5] 完成 ====="
