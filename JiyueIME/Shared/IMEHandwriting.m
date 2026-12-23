@@ -39,14 +39,20 @@ static NSArray<NSNumber *> *imeRenderGlyph(NSString *ch, NSInteger G) {
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
 
+    NSMutableArray<NSNumber *> *bits = [NSMutableArray arrayWithCapacity:G * G];
+    for (NSInteger i = 0; i < G * G; i++) [bits addObject:@0];
+    if (!img.CGImage) return bits;
+
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
     CGContextRef bmp = CGBitmapContextCreate(NULL, (size_t)G, (size_t)G, 8, (size_t)G, cs, kCGImageAlphaNone);
     CGColorSpaceRelease(cs);
+    if (!bmp) return bits;
     CGContextDrawImage(bmp, CGRectMake(0, 0, (CGFloat)G, (CGFloat)G), img.CGImage);
     uint8_t *raw = CGBitmapContextGetData(bmp);
-    NSMutableArray<NSNumber *> *bits = [NSMutableArray arrayWithCapacity:G * G];
-    for (NSInteger i = 0; i < G * G; i++) {
-        [bits addObject:@(raw[i] < 175 ? 1 : 0)];
+    if (raw) {
+        for (NSInteger i = 0; i < G * G; i++) {
+            bits[i] = @(raw[i] < 175 ? 1 : 0);
+        }
     }
     CGContextRelease(bmp);
     return bits;
@@ -123,6 +129,15 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 }
 
 - (void)buildTemplates {
+    @try {
+        [self buildTemplatesSafe];
+    } @catch (NSException *e) {
+        NSLog(@"[JiyueIME] 手写模板构建异常：%@", e.reason);
+        self.templates = @[];
+    }
+}
+
+- (void)buildTemplatesSafe {
     NSInteger G = self.grid;
     NSInteger N = G * G;
     NSMutableArray *arr = [NSMutableArray arrayWithCapacity:1200];

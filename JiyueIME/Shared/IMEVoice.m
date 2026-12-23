@@ -22,6 +22,16 @@
 }
 
 - (void)start {
+    @try {
+        [self startSafe];
+    } @catch (NSException *e) {
+        NSLog(@"[JiyueIME] 语音启动异常：%@", e.reason);
+        [self cleanup];
+        if (self.onFinish) self.onFinish(@"", @"语音输入启动失败，请重试");
+    }
+}
+
+- (void)startSafe {
     if (self.recording) return;
     self.finishing = NO;
     self.lastText = @"";
