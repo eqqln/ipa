@@ -17,6 +17,7 @@
 @property (nonatomic, strong) ALPasscodeView *dots;
 @property (nonatomic, strong) ALKeypadView *keypad;
 @property (nonatomic, strong) UIButton *bioButton;
+@property (nonatomic, strong) UIButton *settingsBtn;   /* 解锁页可见的「修改密码 / 设置」入口 */
 @property (nonatomic, strong) UILabel *hintLabel;
 
 @property (nonatomic, strong) NSMutableString *entered;
@@ -178,6 +179,19 @@
         [self.view addSubview:cancel];
     }
 
+    /* 解锁页右上角常驻设置入口：先校验当前密码，再进安全设置（改密码 / 位数 / 生物识别 / 主题 / 日志） */
+    if (self.mode == ALLockModeUnlock && !self.externalMode) {
+        UIButton *gear = [UIButton buttonWithType:UIButtonTypeSystem];
+        [gear setTitle:@"⚙ 设置 / 修改密码" forState:UIControlStateNormal];
+        [gear setTitleColor:[self accent] forState:UIControlStateNormal];
+        gear.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        gear.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+        [gear addTarget:self action:@selector(tapSettings) forControlEvents:UIControlEventTouchUpInside];
+        gear.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:gear];
+        self.settingsBtn = gear;
+    }
+
     /* 首次设密时允许在 4 位 / 6 位之间切换 */
     if (self.mode == ALLockModeSetup) {
         UIButton *sw = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -300,7 +314,7 @@
         v.translatesAutoresizingMaskIntoConstraints = NO;
     }
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
+    NSMutableArray *cs = [NSMutableArray arrayWithArray:@[
         [self.iconView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [self.iconView.topAnchor constraintEqualToAnchor:safe.topAnchor constant:44],
         [self.iconView.widthAnchor constraintEqualToConstant:52],
@@ -332,6 +346,14 @@
         [self.keypad.topAnchor constraintGreaterThanOrEqualToAnchor:self.hintLabel.bottomAnchor constant:12],
         [self.keypad.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:0.44],
     ]];
+    if (self.settingsBtn) {
+        [cs addObjectsFromArray:@[
+            [self.settingsBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-18],
+            [self.settingsBtn.topAnchor constraintEqualToAnchor:safe.topAnchor constant:6],
+            [self.settingsBtn.heightAnchor constraintEqualToConstant:36],
+        ]];
+    }
+    [NSLayoutConstraint activateConstraints:cs];
 }
 
 #pragma mark - 模式
@@ -676,17 +698,13 @@
     [self refreshForMode];
 }
 
-- (void)longPressTitle:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    if (self.mode != ALLockModeUnlock) return;
-    UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    [h impactOccurred];
+- (void)tapSettings {
+    /* 右上角「设置 / 修改密码」入口：和长按标题一样，先校验当前密码再进设置 */
+    if (self.mode != ALLockModeUnlock || self.externalMode) return;
+    [self requestSettingsEntry];
+}
 
-    /* 站点内容密码模式下，密码由站点统一管理，App 内不提供修改入口 */
-    if (self.externalMode) {
-        [self showHint:@"密码由站点统一管理，如需修改请回到会员空间重新设置并重新生成安装包" persist:NO];
-        return;
-    }
+- (void)requestSettingsEntry {
     /* 先校验身份，再进设置 */
     ALLockViewController *v = [[ALLockViewController alloc] initWithMode:ALLockModeVerifyOnly];
     __weak ALLockViewController *wv = v;
@@ -699,6 +717,20 @@
     v.onCancel = ^{ [wv dismissViewControllerAnimated:YES completion:nil]; };
     v.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:v animated:YES completion:nil];
+}
+
+- (void)longPressTitle:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (self.mode != ALLockModeUnlock) return;
+    UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [h impactOccurred];
+
+    /* 站点内容密码模式下，密码由站点统一管理，App 内不提供修改入口 */
+    if (self.externalMode) {
+        [self showHint:@"密码由站点统一管理，如需修改请回到会员空间重新设置并重新生成安装包" persist:NO];
+        return;
+    }
+    [self requestSettingsEntry];
 }
 
 @end
