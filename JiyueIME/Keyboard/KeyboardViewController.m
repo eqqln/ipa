@@ -56,6 +56,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) CGFloat modeBarHeight;
 @property (nonatomic, assign) CGFloat sidePad;
 @property (nonatomic, assign) BOOL skinPickerOpen;
+@property (nonatomic, assign) NSInteger selectedCandidateIndex;
+@property (nonatomic, assign) BOOL abcSelectMode;
 @end
 
 @implementation KeyboardViewController
@@ -75,6 +77,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.candidateHeight = kCandidateHeight;
     self.modeBarHeight = kModeBarHeight;
     self.sidePad = 0;
+    self.selectedCandidateIndex = 0;
+    self.abcSelectMode = NO;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
@@ -87,6 +91,15 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.candidateScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.candidateScroll.showsHorizontalScrollIndicator = NO;
     [self.view addSubview:self.candidateScroll];
+
+    UISwipeGestureRecognizer *swipeL = [[UISwipeGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(handleCandidateSwipe:)];
+    swipeL.direction = UISwipeGestureRecognizerDirectionLeft;
+    [self.candidateScroll addGestureRecognizer:swipeL];
+    UISwipeGestureRecognizer *swipeR = [[UISwipeGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(handleCandidateSwipe:)];
+    swipeR.direction = UISwipeGestureRecognizerDirectionRight;
+    [self.candidateScroll addGestureRecognizer:swipeR];
 
     UIView *sep = [[UIView alloc] initWithFrame:CGRectZero];
     sep.tag = 991;
@@ -236,6 +249,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.candidateSource = IMECandidateSourceNone;
     self.candidates = @[];
     self.skinPickerOpen = NO;
+    self.abcSelectMode = NO;
+    self.selectedCandidateIndex = 0;
     [self reloadCandidates];
     [self reloadPredictions];
     [self layoutAll];
@@ -325,9 +340,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [clear addTarget:self action:@selector(clearComposing) forControlEvents:UIControlEventTouchUpInside];
         [sv addSubview:clear];
         x += 52;
+
+        if (self.abcSelectMode) {
+            UILabel *abcHint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
+            abcHint.text = @"ABC 选词：按 A/B/C 选候选，空格上屏";
+            abcHint.font = [UIFont boldSystemFontOfSize:12];
+            abcHint.textColor = sk.accent;
+            [sv addSubview:abcHint];
+            x += 310;
+        } else if (self.candidates.count > 0) {
+            UILabel *selHint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
+            NSString *cur = self.candidates[MIN(self.selectedCandidateIndex, self.candidates.count - 1)];
+            selHint.text = [NSString stringWithFormat:@"左右滑选词 · 数字 / 长按 A B C 直选 · 当前：%@", cur];
+            selHint.font = [UIFont systemFontOfSize:11.5];
+            selHint.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
+            [sv addSubview:selHint];
+            x += 330;
+        }
     } else {
         UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 54, h)];
-        brand.text = @"极跃";
+        brand.text = self.abcSelectMode ? @"ABC" : @"极跃";
         brand.font = [UIFont boldSystemFontOfSize:14];
         brand.textColor = sk.accent;
         [sv addSubview:brand];
@@ -373,6 +405,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 #pragma mark - 候选栏
 
 - (void)reloadCandidates {
+    self.selectedCandidateIndex = 0;
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
         self.candidates = [[IMEEngine shared] candidatesForInput:self.composing];
     } else if (self.candidateSource == IMECandidateSourceHandwriting) {
@@ -391,25 +424,59 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMESkin *sk = [IMESkin shared];
 
     if (self.candidates.count > 0) {
+        CGFloat wordFont = h < 42 ? 15.0 : 17.0;
+        CGFloat pyFont = h < 42 ? 9.5 : 10.5;
+        UIFont *wf = [UIFont boldSystemFontOfSize:wordFont];
+        UIFont *pf = [UIFont systemFontOfSize:pyFont];
+        UIFont *bf = [UIFont boldSystemFontOfSize:pyFont];
         for (NSInteger i = 0; i < self.candidates.count; i++) {
             NSString *w = self.candidates[i];
-            CGFloat bw = MAX(46, [w sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:18]}].width + 22);
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-            b.frame = CGRectMake(x, 4, bw, h - 8);
-            [b setTitle:w forState:UIControlStateNormal];
-            b.titleLabel.font = [UIFont systemFontOfSize:18];
-            if (i == 0) {
-                [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-                b.backgroundColor = sk.accent;
-            } else {
-                [b setTitleColor:sk.textColor forState:UIControlStateNormal];
-                b.backgroundColor = [UIColor clearColor];
+            NSString *num = @(i + 1).stringValue;
+            NSString *abc = i < 26 ? [NSString stringWithFormat:@"%C", (unichar)('A' + i)] : @"";
+            NSString *badge = abc.length ? [NSString stringWithFormat:@"%@·%@", num, abc] : num;
+            NSString *py = self.candidateSource == IMECandidateSourcePinyin
+                ? [[IMEEngine shared] pinyinForWord:w] : @"";
+            if (py.length > 16) py = [py substringToIndex:16];
+            NSString *line1 = [NSString stringWithFormat:@"%@  %@", badge, w];
+            BOOL sel = (i == self.selectedCandidateIndex);
+            UIColor *mainColor = sel ? [UIColor whiteColor] : sk.textColor;
+            UIColor *subColor = sel ? [[UIColor whiteColor] colorWithAlphaComponent:0.88]
+                                    : [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
+            UIColor *badgeColor = sel ? [[UIColor whiteColor] colorWithAlphaComponent:0.95] : sk.accent;
+
+            NSMutableAttributedString *as = [[NSMutableAttributedString alloc] init];
+            [as appendAttributedString:[[NSAttributedString alloc] initWithString:badge
+                attributes:@{NSFontAttributeName: bf, NSForegroundColorAttributeName: badgeColor}]];
+            [as appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", w]
+                attributes:@{NSFontAttributeName: wf, NSForegroundColorAttributeName: mainColor}]];
+            if (py.length) {
+                [as appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                    attributes:@{NSFontAttributeName: pf, NSForegroundColorAttributeName: subColor}]];
+                [as appendAttributedString:[[NSAttributedString alloc] initWithString:py
+                    attributes:@{NSFontAttributeName: pf, NSForegroundColorAttributeName: subColor}]];
             }
+            CGFloat l1w = [line1 sizeWithAttributes:@{NSFontAttributeName: wf}].width + 26;
+            CGFloat l2w = py.length ? [py sizeWithAttributes:@{NSFontAttributeName: pf}].width + 16 : 0;
+            CGFloat bw = MAX(62, MAX(l1w, l2w));
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.frame = CGRectMake(x, 3, bw, h - 6);
+            b.titleLabel.numberOfLines = 2;
+            b.titleLabel.textAlignment = NSTextAlignmentCenter;
+            b.titleLabel.minimumScaleFactor = 0.7;
+            b.titleLabel.adjustsFontSizeToFitWidth = YES;
+            [b setAttributedTitle:as forState:UIControlStateNormal];
+            b.backgroundColor = sel ? sk.accent : [UIColor whiteColor];
             b.layer.cornerRadius = 6;
+            b.layer.borderWidth = sel ? 0 : 1;
+            b.layer.borderColor = [sk.separator CGColor];
+            b.tag = 4500 + i;
             objc_setAssociatedObject(b, "ime_word", w, OBJC_ASSOCIATION_COPY_NONATOMIC);
             [b addTarget:self action:@selector(tapCandidate:) forControlEvents:UIControlEventTouchUpInside];
             [sv addSubview:b];
-            x += bw + 2;
+            if (sel) {
+                [sv scrollRectToVisible:CGRectMake(MAX(0, x - 8), 0, MIN(bw + 16, sv.bounds.size.width), h) animated:NO];
+            }
+            x += bw + 3;
         }
     } else {
         NSArray *quick = @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"（", @"）", @"…"];
@@ -450,6 +517,60 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (p.length) [self.textDocumentProxy insertText:p];
 }
 
+- (void)handleCandidateSwipe:(UISwipeGestureRecognizer *)g {
+    if (self.candidates.count == 0) return;
+    NSInteger delta = (g.direction == UISwipeGestureRecognizerDirectionLeft) ? 1 : -1;
+    NSInteger n = (NSInteger)self.candidates.count;
+    self.selectedCandidateIndex = (self.selectedCandidateIndex + delta + n) % n;
+    [self layoutCandidateBar];
+    [self layoutTopBar];
+}
+
+- (void)tapCandidateAtIndex:(NSInteger)idx {
+    if (idx < 0 || idx >= (NSInteger)self.candidates.count) return;
+    self.selectedCandidateIndex = idx;
+    NSString *w = self.candidates[idx];
+    if (self.candidateSource == IMECandidateSourceHandwriting) {
+        [self commitText:w];
+        [self.handwritingView clearAll];
+        self.candidateSource = IMECandidateSourceNone;
+        self.candidates = @[];
+        [self layoutCandidateBar];
+    } else {
+        [self commitCandidate:w];
+    }
+    self.abcSelectMode = NO;
+    [self rebuildKeys];
+}
+
+- (void)handleLetterLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    UIButton *b = (UIButton *)g.view;
+    NSString *t = [b.currentTitle lowercaseString];
+    if (t.length != 1) return;
+    unichar c = [t characterAtIndex:0];
+    if (c < 'a' || c > 'z') return;
+    [self tapCandidateAtIndex:(NSInteger)(c - 'a')];
+}
+
+- (void)handleT9DigitLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    UIButton *b = (UIButton *)g.view;
+    NSString *t = b.currentTitle ?: @"";
+    if (t.length == 0) return;
+    unichar c = [t characterAtIndex:0];
+    if (c < '1' || c > '9') return;
+    [self tapCandidateAtIndex:(NSInteger)(c - '1')];
+}
+
+- (void)handleShiftLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (self.candidates.count == 0) return;
+    self.abcSelectMode = !self.abcSelectMode;
+    [self layoutTopBar];
+    [self rebuildKeys];
+}
+
 - (void)commitCandidate:(NSString *)word {
     NSString *input = self.composing;
     NSString *ctx = [self currentContext];
@@ -459,6 +580,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [[IMEStore shared] flush];
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
+    self.abcSelectMode = NO;
     [self reloadCandidates];
     [self reloadPredictions];
 }
@@ -543,6 +665,28 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     b.layer.shadowOffset = CGSizeMake(0, 1);
     b.layer.shadowRadius = 0;
     [b addTarget:self action:@selector(tapKey:) forControlEvents:UIControlEventTouchUpInside];
+    if ([title isEqualToString:@"大写"] || [title isEqualToString:@"选词"]) {
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                        action:@selector(handleShiftLongPress:)];
+        lp.minimumPressDuration = 0.45;
+        [b addGestureRecognizer:lp];
+    } else if (title.length == 1) {
+        unichar c = [title.lowercaseString characterAtIndex:0];
+        if (c >= 'a' && c <= 'z') {
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                            action:@selector(handleLetterLongPress:)];
+            lp.minimumPressDuration = 0.45;
+            [b addGestureRecognizer:lp];
+        }
+    } else if (self.mode == IMEKeyboardModeChinese9 && title.length > 1) {
+        unichar c = [title characterAtIndex:0];
+        if (c >= '1' && c <= '9') {
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                            action:@selector(handleT9DigitLongPress:)];
+            lp.minimumPressDuration = 0.45;
+            [b addGestureRecognizer:lp];
+        }
+    }
     [self.keysContainer addSubview:b];
     return b;
 }
@@ -633,7 +777,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     [self drawRow:@[@"q", @"w", @"e", @"r", @"t", @"y", @"u", @"i", @"o", @"p"] y:topGap rowH:rowH indent:0 specials:nil];
     [self drawRow:@[@"a", @"s", @"d", @"f", @"g", @"h", @"j", @"k", @"l"] y:topGap + rowH + gap rowH:rowH indent:0.5 specials:nil];
-    [self drawRow:@[@"大写", @"z", @"x", @"c", @"v", @"b", @"n", @"m", @"删除"]
+    [self drawRow:@[self.abcSelectMode ? @"选词" : @"大写", @"z", @"x", @"c", @"v", @"b", @"n", @"m", @"删除"]
                 y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(0), @(8)]];
     [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
 }
@@ -711,7 +855,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
     if (tag == 2010) {
-        if (self.candidates.count) [self tapCandidate:nil];
+        if (self.candidates.count) [self tapCandidateAtIndex:self.selectedCandidateIndex];
         return;
     }
     if (tag == 2011) {
@@ -725,29 +869,48 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
     if (tag == 2004) {
-        if (self.composing.length > 0) {
-            NSString *first = self.candidates.firstObject;
-            if (first.length) [self commitCandidate:first];
-            else { [self.textDocumentProxy insertText:@" "]; self.composing = @""; [self reloadCandidates]; }
+        if (self.abcSelectMode && self.candidates.count) {
+            [self tapCandidateAtIndex:self.selectedCandidateIndex];
+            return;
+        }
+        if ((self.composing.length > 0 || self.candidateSource == IMECandidateSourceHandwriting) && self.candidates.count) {
+            [self tapCandidateAtIndex:self.selectedCandidateIndex];
         } else {
             [self.textDocumentProxy insertText:@" "];
+            self.composing = @"";
+            self.abcSelectMode = NO;
+            [self reloadCandidates];
+            [self reloadPredictions];
         }
-        [self reloadPredictions];
         return;
     }
     if (tag == 2005) {
-        if (self.composing.length > 0) {
-            NSString *first = self.candidates.firstObject;
-            if (first.length) [self commitCandidate:first];
-            else { self.composing = @""; [self reloadCandidates]; }
+        if ((self.composing.length > 0 || self.candidateSource == IMECandidateSourceHandwriting) && self.candidates.count) {
+            [self tapCandidateAtIndex:self.selectedCandidateIndex];
         } else {
             [self.textDocumentProxy insertText:@"\n"];
+            self.composing = @"";
+            self.abcSelectMode = NO;
+            [self reloadCandidates];
+            [self reloadPredictions];
         }
-        [self reloadPredictions];
         return;
     }
-    if ([t isEqualToString:@"删除"]) { [self doBackspace]; return; }
-    if ([t isEqualToString:@"大写"]) { self.shiftOn = !self.shiftOn; [self rebuildKeys]; return; }
+    if ([t isEqualToString:@"删除"]) {
+        if (self.abcSelectMode) { self.abcSelectMode = NO; [self layoutTopBar]; [self rebuildKeys]; return; }
+        [self doBackspace]; return;
+    }
+    if ([t isEqualToString:@"大写"] || [t isEqualToString:@"选词"]) {
+        if ([t isEqualToString:@"选词"]) {
+            self.abcSelectMode = NO;
+            [self layoutTopBar];
+            [self rebuildKeys];
+            return;
+        }
+        self.shiftOn = !self.shiftOn;
+        [self rebuildKeys];
+        return;
+    }
     if ([t isEqualToString:@"符号"] || [t isEqualToString:@"数字"]) {
         [self setMode:[t isEqualToString:@"符号"] ? IMEKeyboardModeSymbols : IMEKeyboardModeNumbers];
         return;
@@ -756,6 +919,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [self setMode:IMEKeyboardModeSymbols];
         return;
     }
+
+    // A/B/C 选词模式：短按字母直接选对应候选
+    if (self.abcSelectMode && t.length == 1) {
+        unichar c = [t.lowercaseString characterAtIndex:0];
+        if (c >= 'a' && c <= 'z') {
+            [self tapCandidateAtIndex:(NSInteger)(c - 'a')];
+            return;
+        }
+    }
+
+    // 数字直选候选（九键的数字用于拼音输入，改由长按数字选词）
+    if (self.candidates.count > 0 && self.mode != IMEKeyboardModeChinese9 &&
+        t.length == 1 && t.characterAtIndex(0) >= '1' && t.characterAtIndex(0) <= '9') {
+        NSInteger idx = (NSInteger)(t.characterAtIndex(0) - '1');
+        if (idx < (NSInteger)self.candidates.count) {
+            [self tapCandidateAtIndex:idx];
+            return;
+        }
+    }
+
     if (self.mode == IMEKeyboardModeChinese9) {
         NSRange r = [t rangeOfString:@" "];
         if (r.location == 1) {
