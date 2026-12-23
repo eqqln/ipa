@@ -1,6 +1,7 @@
 # 一次编译 4 个可全能签安装的 IPA（全部对齐 ipa.shengka.net）
 # 产物：IPAShell / IPAShell_授权壳 / IPAShell_授权壳_自定义文案 / 后台管理_AdminConsole
 name: 一键编译四个成品 IPA
+# retrigger for final four IPAs
 
 on:
   workflow_dispatch:
