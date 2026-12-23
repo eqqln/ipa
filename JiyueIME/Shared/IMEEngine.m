@@ -241,6 +241,18 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
     }
 
+    // 3) 整句 / 多词连续输入：把整串输入按词条分词拼接，支持任意长度（九键数字串与 26 键字母串通用）
+    if (inLen >= 3) {
+        NSArray<NSString *> *combo = [self sentenceCandidatesForInput:input t9Mode:t9Mode limit:12];
+        NSInteger r = 0;
+        for (NSString *w in combo) {
+            if (w.length == 0) continue;
+            double score = 860000000.0 - (double)r * 400000.0;
+            [items addObject:@{@"w": w, @"s": @(score), @"exact": @1}];
+            r++;
+        }
+    }
+
     [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
         if (sa > sb) return NSOrderedAscending;
@@ -258,6 +270,74 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (result.count >= 32) break;
     }
     return result;
+}
+
+- (NSArray<NSString *> *)sentenceCandidatesForInput:(NSString *)input t9Mode:(BOOL)t9Mode limit:(NSInteger)limit {
+    const char *inC = input.UTF8String;
+    size_t n = strlen(inC);
+    if (n == 0) return @[];
+    NSMutableArray<NSMutableArray<NSNumber *> *> *matches = [NSMutableArray arrayWithCapacity:n];
+    for (size_t pos = 0; pos < n; pos++) {
+        NSMutableArray<NSNumber *> *m = [NSMutableArray array];
+        for (int i = 0; i < self.builtinCount; i++) {
+            const char *key = t9Mode ? self.builtin[i].t9 : self.builtin[i].full;
+            size_t kl = strlen(key);
+            if (kl == 0 || pos + kl > n) continue;
+            if (memcmp(inC + pos, key, kl) == 0) [m addObject:@(i)];
+        }
+        [m sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            int fa = self.builtin[a.intValue].freq, fb = self.builtin[b.intValue].freq;
+            if (fa > fb) return NSOrderedAscending;
+            if (fa < fb) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        if (m.count > 16) [m removeObjectsInRange:NSMakeRange(16, m.count - 16)];
+        [matches addObject:m];
+    }
+    NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
+    __block NSInteger visited = 0;
+    __weak typeof(self) ws = self;
+    __block void (^dfs)(size_t, NSMutableString *, double, NSInteger);
+    dfs = ^(size_t pos, NSMutableString *cur, double score, NSInteger segs) {
+        IMEEngine *ss = ws;
+        if (!ss) return;
+        if (visited > 6000 || found.count > 80) return;
+        visited++;
+        if (pos >= n) {
+            if (cur.length > 0) [found addObject:@{@"w": [cur copy], @"s": @(score)}];
+            return;
+        }
+        if (segs >= 6) return;
+        for (NSNumber *num in matches[pos]) {
+            IMEBuiltinItem it = ss.builtin[num.intValue];
+            const char *key = t9Mode ? it.t9 : it.full;
+            size_t kl = strlen(key);
+            if (kl == 0) continue;
+            NSString *part = [NSString stringWithUTF8String:it.word];
+            if (part.length == 0) continue;
+            NSUInteger oldLen = cur.length;
+            [cur appendString:part];
+            dfs(pos + kl, cur, score + log((double)it.freq + 1.0) + 2.5, segs + 1);
+            [cur deleteCharactersInRange:NSMakeRange(oldLen, cur.length - oldLen)];
+        }
+    };
+    dfs(0, [NSMutableString string], 0.0, 0);
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *d in found) {
+        NSString *w = d[@"w"];
+        if (w.length == 0 || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:w];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
 }
 
 - (NSArray<NSString *> *)predictionsForContext:(NSString *)context {
