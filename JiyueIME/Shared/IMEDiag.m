@@ -199,7 +199,8 @@ static NSDictionary *imeBundleSignInfo(NSString *bundlePath, NSString *binName) 
         if (appex.length == 0) {
             d[@"appex_signature"] = @{@"exists": @NO};
         } else {
-            NSMutableDictionary *ap = [imeBundleSignInfo(appex, @"JiyueKeyboard") mutableCopy];
+            NSDictionary *appexSign = imeBundleSignInfo(appex, @"JiyueKeyboard");
+            NSMutableDictionary *ap = [appexSign isKindOfClass:[NSDictionary class]] ? [appexSign mutableCopy] : [NSMutableDictionary dictionary];
             ap[@"info"] = [NSDictionary dictionaryWithContentsOfFile:[appex stringByAppendingPathComponent:@"Info.plist"]] ?: @{};
             d[@"appex_signature"] = ap;
         }
