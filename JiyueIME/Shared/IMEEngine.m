@@ -1,0 +1,356 @@
+#import "IMEEngine.h"
+#import "IMEStore.h"
+#import "IMELexiconData.h"
+#import "IMEBigramData.h"
+#include <string.h>
+#include <math.h>
+
+typedef struct {
+    const char *full;
+    const char *initials;
+    const char *t9;
+    const char *word;
+    int freq;
+    int syllables;
+} IMEBuiltinItem;
+
+typedef struct {
+    const char *prev;
+    const char *next;
+    int weight;
+} IMEBigramItem;
+
+@interface IMEEngine ()
+@property (nonatomic, assign) IMEBuiltinItem *builtin;
+@property (nonatomic, assign) int builtinCount;
+@property (nonatomic, assign) IMEBigramItem *bigrams;
+@property (nonatomic, assign) int bigramCount;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *wordPinyin;
+@property (nonatomic, strong) NSArray<NSString *> *handwritingChars;
+@end
+
+static NSString *imeNormalizeInput(NSString *raw) {
+    if (raw.length == 0) return @"";
+    const char *src = raw.lowercaseString.UTF8String;
+    char *buf = (char *)malloc(strlen(src) + 1);
+    int j = 0;
+    for (int i = 0; (src[i] != '\0'); i++) {
+        char c = src[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) buf[j++] = c;
+    }
+    buf[j] = '\0';
+    NSString *out = [NSString stringWithUTF8String:buf];
+    free(buf);
+    return out ?: @"";
+}
+
+static char imeT9Char(char c) {
+    if (c >= 'a' && c <= 'c') return '2';
+    if (c >= 'd' && c <= 'f') return '3';
+    if (c >= 'g' && c <= 'i') return '4';
+    if (c >= 'j' && c <= 'l') return '5';
+    if (c >= 'm' && c <= 'o') return '6';
+    if (c >= 'p' && c <= 's') return '7';
+    if (c >= 't' && c <= 'v') return '8';
+    if (c >= 'w' && c <= 'z') return '9';
+    return c;
+}
+
+static NSString *imeT9OfPinyin(NSString *py) {
+    const char *s = [py stringByReplacingOccurrencesOfString:@"'" withString:@""].UTF8String;
+    char *buf = (char *)malloc(strlen(s) + 1);
+    for (size_t i = 0; s[i]; i++) buf[i] = imeT9Char(s[i]);
+    buf[strlen(s)] = '\0';
+    NSString *out = [NSString stringWithUTF8String:buf];
+    free(buf);
+    return out ?: @"";
+}
+
+static int imeMatchLevel(const char *candidate, const char *initials, const char *input) {
+    size_t inLen = strlen(input);
+    if (inLen == 0) return 0;
+    if (strcmp(candidate, input) == 0) return 3;
+    if (strncmp(candidate, input, inLen) == 0) return 2;
+    if (strncmp(initials, input, inLen) == 0) return 1;
+    return 0;
+}
+
+static int imeMatchT9Level(const char *t9, const char *input) {
+    size_t inLen = strlen(input);
+    if (inLen == 0) return 0;
+    if (strcmp(t9, input) == 0) return 3;
+    if (strncmp(t9, input, inLen) == 0) return 2;
+    return 0;
+}
+
+@implementation IMEEngine
+
++ (instancetype)shared {
+    static IMEEngine *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[IMEEngine alloc] init];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        [self buildIndex];
+    }
+    return self;
+}
+
+- (void)buildIndex {
+    int n = kIMELexiconCount;
+    _builtin = (IMEBuiltinItem *)calloc((size_t)n, sizeof(IMEBuiltinItem));
+    _builtinCount = n;
+    _wordPinyin = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)n];
+
+    for (int i = 0; i < n; i++) {
+        const char *py = kIMELexicon[i].pinyin;
+        const char *word = kIMELexicon[i].word;
+        const char *p = py;
+        size_t fullLen = strlen(py);
+        char *full = (char *)malloc(fullLen + 1);
+        char *initials = (char *)malloc(fullLen + 1);
+        char *t9 = (char *)malloc(fullLen + 1);
+        int fi = 0, ii = 0, syl = 0;
+        while (*p) {
+            const char *q = strchr(p, '\'');
+            size_t segLen = q ? (size_t)(q - p) : strlen(p);
+            if (segLen > 0) {
+                memcpy(full + fi, p, segLen);
+                for (size_t k = 0; k < segLen; k++) t9[fi + (int)k] = imeT9Char(p[k]);
+                fi += (int)segLen;
+                initials[ii++] = p[0];
+                syl++;
+            }
+            if (!q) break;
+            p = q + 1;
+        }
+        full[fi] = '\0';
+        initials[ii] = '\0';
+        t9[fi] = '\0';
+        _builtin[i].full = full;
+        _builtin[i].initials = initials;
+        _builtin[i].t9 = t9;
+        _builtin[i].word = word;
+        _builtin[i].freq = kIMELexicon[i].freq;
+        _builtin[i].syllables = syl;
+        NSString *wStr = [NSString stringWithUTF8String:word];
+        NSString *pyStr = [NSString stringWithUTF8String:py];
+        if (wStr && pyStr && _wordPinyin[wStr] == nil) {
+            _wordPinyin[wStr] = pyStr;
+        }
+    }
+
+    int b = kIMEBigramCount;
+    _bigrams = (IMEBigramItem *)calloc((size_t)b, sizeof(IMEBigramItem));
+    _bigramCount = b;
+    for (int i = 0; i < b; i++) {
+        _bigrams[i].prev = kIMEBigrams[i].prev;
+        _bigrams[i].next = kIMEBigrams[i].next;
+        _bigrams[i].weight = kIMEBigrams[i].weight;
+    }
+
+    NSMutableArray<NSString *> *chars = [NSMutableArray arrayWithCapacity:1000];
+    NSMutableSet<NSString *> *seenChar = [NSMutableSet set];
+    for (int i = 0; i < n && chars.count < 1200; i++) {
+        if (self.builtin[i].syllables != 1) continue;
+        NSString *w = [NSString stringWithUTF8String:self.builtin[i].word];
+        if (w.length == 1 && ![seenChar containsObject:w]) {
+            [seenChar addObject:w];
+            [chars addObject:w];
+        }
+    }
+    _handwritingChars = [chars copy];
+}
+
+- (NSArray<NSString *> *)handwritingCharSet {
+    return self.handwritingChars ?: @[];
+}
+
+- (NSString *)pinyinForWord:(NSString *)word {
+    return self.wordPinyin[word] ?: @"";
+}
+
+- (NSString *)chineseContextFrom:(NSString *)text maxLength:(NSUInteger)maxLength {
+    if (text.length == 0) return @"";
+    NSUInteger start = text.length;
+    NSUInteger count = 0;
+    while (start > 0 && count < maxLength) {
+        unichar c = [text characterAtIndex:start - 1];
+        if (c >= 0x4E00 && c <= 0x9FFF) {
+            start--; count++;
+        } else {
+            break;
+        }
+    }
+    return [text substringFromIndex:start];
+}
+
+- (NSArray<NSString *> *)candidatesForInput:(NSString *)rawInput {
+    NSString *input = imeNormalizeInput(rawInput ?: @"");
+    if (input.length == 0) return @[];
+    const char *inC = input.UTF8String;
+    size_t inLen = strlen(inC);
+    BOOL t9Mode = (inC[0] >= '0' && inC[0] <= '9');
+
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:48];
+
+    // 1) 个人选词记忆：只要命中输入，一律排到内置词之前，最近选的排最前
+    for (IMEWordMemory *rec in [IMEStore shared].allWords) {
+        NSString *py = rec.pinyin.length ? rec.pinyin : [self pinyinForWord:rec.word];
+        if (py.length == 0) continue;
+        int level = 0;
+        if (t9Mode) {
+            level = imeMatchT9Level(imeT9OfPinyin(py).UTF8String, inC);
+        } else {
+            NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
+            NSMutableString *initials = [NSMutableString string];
+            for (NSString *syl in [py componentsSeparatedByString:@"'"]) {
+                if (syl.length) [initials appendFormat:@"%C", [syl characterAtIndex:0]];
+            }
+            level = imeMatchLevel(flat.UTF8String, initials.UTF8String, inC);
+        }
+        if (level == 0) continue;
+        double score = 2000000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
+        [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+    }
+
+    // 2) 内置真实高频词库（jieba 词频 + 主流语序）
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        int level = t9Mode ? imeMatchT9Level(it.t9, inC) : imeMatchLevel(it.full, it.initials, inC);
+        if (level == 0) continue;
+        double lf = log((double)it.freq + 1.0);
+        double score = 0;
+        if (level == 3) {
+            // 完整拼音命中：优先长词，再按真实词频
+            score = 1000000000.0 + it.syllables * 10000000.0 + lf * 100000.0;
+        } else if (level == 2) {
+            // 前缀命中：匹配覆盖越好、词频越高越靠前
+            double cover = t9Mode ? ((double)inLen / (double)strlen(it.t9))
+                                  : ((double)inLen / (double)strlen(it.full));
+            score = 500000000.0 + cover * 200000000.0 + lf * 100000.0 + it.syllables * 10000.0;
+        } else {
+            score = 100000000.0 + lf * 100000.0 + it.syllables * 10000.0;
+        }
+        [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+    }
+
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return [a[@"w"] compare:b[@"w"]];
+    }];
+
+    NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity:32];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [result addObject:w];
+        if (result.count >= 32) break;
+    }
+    return result;
+}
+
+- (NSArray<NSString *> *)predictionsForContext:(NSString *)context {
+    NSString *ctx = [self chineseContextFrom:context maxLength:6];
+    if (ctx.length == 0) return @[];
+    const char *ctxC = ctx.UTF8String;
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+
+    // 1) 个人上下轮记忆优先
+    for (IMEPairMemory *rec in [IMEStore shared].allPairs) {
+        if (![ctx hasSuffix:rec.prev]) continue;
+        double score = 2000000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
+        [items addObject:@{@"w": rec.next, @"s": @(score)}];
+    }
+
+    // 2) 主流对话联想，长上下文优先
+    NSUInteger maxSuffix = MIN(4, ctx.length);
+    for (NSUInteger L = maxSuffix; L >= 1; L--) {
+        NSString *suffix = [ctx substringFromIndex:ctx.length - L];
+        const char *sufC = suffix.UTF8String;
+        for (int i = 0; i < self.bigramCount; i++) {
+            if (strcmp(self.bigrams[i].prev, sufC) != 0) continue;
+            double score = 100000000.0 + (double)(5 - L) * 10000000.0 + (double)self.bigrams[i].weight * 1000.0;
+            [items addObject:@{@"w": [NSString stringWithUTF8String:self.bigrams[i].next], @"s": @(score)}];
+        }
+    }
+    (void)ctxC;
+
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return [a[@"w"] compare:b[@"w"]];
+    }];
+
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:8];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:w];
+        if (out.count >= 8) break;
+    }
+    return out;
+}
+
+- (void)learnSelection:(NSString *)word forInput:(NSString *)input {
+    if (word.length == 0) return;
+    NSString *py = [self pinyinForWord:word];
+    if (py.length == 0) {
+        // 用户自造词：把本次输入的字母按音节粗略还原，保证下次同样拼音仍能置顶
+        NSString *norm = imeNormalizeInput(input ?: @"");
+        py = norm.length ? norm : [self pinyinForWord:word];
+    }
+    [[IMEStore shared] recordWord:word pinyin:py ?: @""];
+}
+
+- (void)learnPrediction:(NSString *)next after:(NSString *)prev {
+    if (next.length == 0) return;
+    NSString *ctx = [self chineseContextFrom:prev maxLength:6];
+    if (ctx.length == 0) return;
+    [[IMEStore shared] recordPair:ctx next:next];
+}
+
+- (NSDictionary *)stats {
+    IMEStore *st = [IMEStore shared];
+    return @{
+        @"builtinWords": @(self.builtinCount),
+        @"builtinBigrams": @(self.bigramCount),
+        @"personalWords": @(st.allWords.count),
+        @"personalPairs": @(st.allPairs.count),
+        @"appGroup": @(st.usesAppGroup),
+        @"storagePath": st.storagePath
+    };
+}
+
+- (NSArray<NSDictionary *> *)personalWordsSorted {
+    NSMutableArray *out = [NSMutableArray array];
+    NSDateFormatter *df = [NSDateFormatter new];
+    df.dateFormat = @"MM-dd HH:mm";
+    for (IMEWordMemory *r in [IMEStore shared].allWords) {
+        [out addObject:@{@"word": r.word, @"pinyin": r.pinyin ?: @"", @"hits": @(r.hits), @"seq": @(r.seq)}];
+    }
+    return out;
+}
+
+- (void)clearMemory {
+    [[IMEStore shared] clearAll];
+}
+
+- (void)flush {
+    [[IMEStore shared] flush];
+}
+
+@end

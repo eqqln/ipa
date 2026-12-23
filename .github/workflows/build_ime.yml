@@ -1,0 +1,44 @@
+name: 编译极跃输入法 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'JiyueIME/**'
+      - '.github/workflows/build_ime.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 查看 Xcode 版本
+        run: xcodebuild -version
+
+      - name: 编译极跃输入法
+        run: |
+          chmod +x JiyueIME/build.sh
+          bash JiyueIME/build.sh
+
+      - name: 上传成品 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: JiyueIME
+          path: JiyueIME/build/JiyueIME.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 生成下载说明
+        run: |
+          echo "## ✅ 极跃输入法编译完成" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "下载 Artifact \`JiyueIME.zip\`，解压得到 \`JiyueIME.ipa\`（重命名为「极跃输入法.ipa」）。" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "全能签重签安装后：设置 → 通用 → 键盘 → 添加新键盘 → 极跃输入法 → 允许完全访问。" >> $GITHUB_STEP_SUMMARY

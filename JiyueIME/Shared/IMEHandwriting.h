@@ -1,0 +1,21 @@
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// 本地离线手写识别：高频汉字字形模板 + 双向倒角距离匹配
+@interface IMEHandwritingRecognizer : NSObject
++ (instancetype)shared;
+- (NSArray<NSString *> *)recognizeBitmap:(NSArray<NSNumber *> *)bitmap grid:(NSInteger)grid limit:(NSInteger)limit;
+- (NSArray<NSNumber *> *)bitmapForStrokes:(NSArray<NSArray<NSValue *> *> *)strokes grid:(NSInteger)grid;
+@end
+
+/// 手写画布：支持多字分格书写
+@interface IMEHandwritingView : UIView
+@property (nonatomic, copy) void (^ _Nullable onStrokesChanged)(void);
+- (void)clearAll;
+- (void)deleteLastChar;
+- (NSArray<NSArray<NSArray<NSValue *> *> *> *)characterStrokes;
+- (NSArray<NSString *> *)recognizeCandidatesWithLimit:(NSInteger)limit;
+@end
+
+NS_ASSUME_NONNULL_END

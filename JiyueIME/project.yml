@@ -1,0 +1,80 @@
+# xcodegen 配置：iOS 中文输入法（宿主 App + 键盘扩展）
+# 产出未签名 IPA，由全能签重签安装
+name: JiyueIME
+
+options:
+  bundleIdPrefix: com.jiyue
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  CODE_SIGNING_ALLOWED: NO
+  CODE_SIGNING_REQUIRED: NO
+  CODE_SIGN_IDENTITY: ""
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+  SUPPORTED_PLATFORMS: iphoneos
+  CLANG_ENABLE_OBJC_ARC: YES
+  GCC_PRECOMPILE_PREFIX_HEADER: NO
+
+targets:
+  JiyueIME:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+    dependencies:
+      - target: JiyueKeyboard
+        embed: true
+    info:
+      properties:
+        CFBundleDisplayName: 极跃输入法
+        CFBundleName: JiyueIME
+        CFBundleIdentifier: com.jiyue.ime
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        LSRequiresIPhoneOS: true
+        NSMicrophoneUsageDescription: "极跃输入法需要麦克风权限，用于在键盘内直接语音输入"
+        NSSpeechRecognitionUsageDescription: "极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用"
+    settings:
+      PRODUCT_NAME: JiyueIME
+      PRODUCT_BUNDLE_IDENTIFIER: com.jiyue.ime
+      CODE_SIGN_ENTITLEMENTS: JiyueIME.entitlements
+      CODE_SIGNING_ALLOWED: NO
+      CODE_SIGNING_REQUIRED: NO
+      CODE_SIGN_IDENTITY: ""
+
+  JiyueKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+      - path: Shared
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: Speech.framework
+    info:
+      properties:
+        CFBundleDisplayName: 极跃输入法
+        CFBundleName: JiyueKeyboard
+        CFBundleIdentifier: com.jiyue.ime.keyboard
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        NSMicrophoneUsageDescription: "极跃输入法需要麦克风权限，用于在键盘内直接语音输入"
+        NSSpeechRecognitionUsageDescription: "极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用"
+        NSExtension:
+          NSExtensionAttributes:
+            PrimaryCategory: NSExtensionCategoryKeyboard
+            RequestsOpenAccess: YES
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+    settings:
+      PRODUCT_NAME: JiyueKeyboard
+      PRODUCT_BUNDLE_IDENTIFIER: com.jiyue.ime.keyboard
+      CODE_SIGN_ENTITLEMENTS: JiyueKeyboard.entitlements
+      CODE_SIGNING_ALLOWED: NO
+      CODE_SIGNING_REQUIRED: NO
+      CODE_SIGN_IDENTITY: ""
+      SKIP_INSTALL: NO

@@ -1,0 +1,792 @@
+#import "KeyboardViewController.h"
+#import "IMEEngine.h"
+#import "IMEStore.h"
+#import "IMESkin.h"
+#import "IMEHandwriting.h"
+#import "IMEVoice.h"
+
+static CGFloat const kBaseKeyboardHeight = 300.0;
+static CGFloat const kTopBarHeight = 38.0;
+static CGFloat const kCandidateHeight = 46.0;
+static CGFloat const kModeBarHeight = 30.0;
+
+typedef NS_ENUM(NSInteger, IMEKeyboardMode) {
+    IMEKeyboardModeChinese9 = 0,
+    IMEKeyboardModeChinese26,
+    IMEKeyboardModeEnglish26,
+    IMEKeyboardModeHandwriting,
+    IMEKeyboardModeVoice,
+    IMEKeyboardModeNumbers,
+    IMEKeyboardModeSymbols
+};
+
+typedef NS_ENUM(NSInteger, IMECandidateSource) {
+    IMECandidateSourceNone = 0,
+    IMECandidateSourcePinyin,
+    IMECandidateSourceHandwriting
+};
+
+@interface KeyboardViewController ()
+@property (nonatomic, assign) IMEKeyboardMode mode;
+@property (nonatomic, assign) IMECandidateSource candidateSource;
+@property (nonatomic, copy) NSString *composing;
+@property (nonatomic, assign) BOOL shiftOn;
+@property (nonatomic, strong) NSArray<NSString *> *candidates;
+@property (nonatomic, strong) NSArray<NSString *> *predictions;
+@property (nonatomic, strong) UIScrollView *topScroll;
+@property (nonatomic, strong) UIScrollView *candidateScroll;
+@property (nonatomic, strong) UIView *modeBar;
+@property (nonatomic, strong) UIView *skinStrip;
+@property (nonatomic, strong) UIView *keysContainer;
+@property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
+@property (nonatomic, strong) UIButton *nextKeyboardButton;
+@property (nonatomic, strong) IMEHandwritingView *handwritingView;
+@property (nonatomic, strong) UILabel *voiceStatusLabel;
+@property (nonatomic, strong) UILabel *voiceTextLabel;
+@property (nonatomic, strong) UIButton *voiceToggleButton;
+@property (nonatomic, strong) UIButton *voiceCommitButton;
+@property (nonatomic, copy) NSString *voiceText;
+@property (nonatomic, assign) BOOL voiceRecording;
+@property (nonatomic, assign) CGFloat keyGap;
+@property (nonatomic, assign) CGFloat keySide;
+@property (nonatomic, assign) BOOL skinPickerOpen;
+@end
+
+@implementation KeyboardViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.mode = IMEKeyboardModeChinese9;
+    self.candidateSource = IMECandidateSourceNone;
+    self.composing = @"";
+    self.shiftOn = NO;
+    self.candidates = @[];
+    self.predictions = @[];
+    self.voiceText = @"";
+    self.voiceRecording = NO;
+    self.skinPickerOpen = NO;
+
+    self.view.backgroundColor = [IMESkin shared].keyboardBg;
+    self.view.frame = CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, kBaseKeyboardHeight);
+    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
+    self.heightConstraint.active = YES;
+
+    self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.topScroll.showsHorizontalScrollIndicator = NO;
+    [self.view addSubview:self.topScroll];
+
+    self.candidateScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.candidateScroll.showsHorizontalScrollIndicator = NO;
+    [self.view addSubview:self.candidateScroll];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectZero];
+    sep.tag = 991;
+    [self.view addSubview:sep];
+
+    self.modeBar = [[UIView alloc] initWithFrame:CGRectZero];
+    [self.view addSubview:self.modeBar];
+
+    self.skinStrip = [[UIView alloc] initWithFrame:CGRectZero];
+    self.skinStrip.hidden = YES;
+    [self.view addSubview:self.skinStrip];
+
+    self.keysContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    [self.view addSubview:self.keysContainer];
+
+    __weak typeof(self) weak = self;
+    self.handwritingView = [[IMEHandwritingView alloc] initWithFrame:CGRectZero];
+    self.handwritingView.onStrokesChanged = ^{ [weak handwritingChanged]; };
+
+    [self applySkin];
+    [self reloadCandidates];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutAll];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self layoutAll]; });
+}
+
+- (void)applySkin {
+    IMESkin *sk = [IMESkin shared];
+    self.view.backgroundColor = sk.keyboardBg;
+    self.topScroll.backgroundColor = sk.barBg;
+    self.candidateScroll.backgroundColor = sk.barBg;
+    self.modeBar.backgroundColor = sk.specialKeyBg;
+    self.skinStrip.backgroundColor = sk.barBg;
+    [self.view viewWithTag:991].backgroundColor = sk.separator;
+    self.handwritingView.backgroundColor = sk.barBg;
+    [self layoutTopBar];
+    [self layoutCandidateBar];
+    [self rebuildModeBar];
+    [self rebuildSkinStrip];
+    [self rebuildKeys];
+}
+
+- (void)layoutAll {
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat bottom = self.view.safeAreaInsets.bottom;
+    CGFloat targetH = kBaseKeyboardHeight + bottom;
+    if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
+        self.heightConstraint.constant = targetH;
+    }
+    CGFloat H = self.view.bounds.size.height;
+    BOOL compact = W < 370.0;
+    BOOL wide = W > 430.0;
+    self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
+    self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+
+    self.topScroll.frame = CGRectMake(0, 0, W, kTopBarHeight);
+    self.candidateScroll.frame = CGRectMake(0, kTopBarHeight, W, kCandidateHeight);
+    [self.view viewWithTag:991].frame = CGRectMake(0, kTopBarHeight + kCandidateHeight, W, 1.0);
+    self.modeBar.frame = CGRectMake(0, kTopBarHeight + kCandidateHeight + 1, W, kModeBarHeight);
+    CGFloat ky = kTopBarHeight + kCandidateHeight + 1 + kModeBarHeight + (self.skinPickerOpen ? 42 : 0);
+    self.keysContainer.frame = CGRectMake(0, ky, W, MAX(120, H - ky));
+    self.skinStrip.frame = CGRectMake(0, kTopBarHeight + kCandidateHeight + 1 + kModeBarHeight, W, 42);
+    self.skinStrip.hidden = !self.skinPickerOpen;
+
+    [self applySkin];
+}
+
+#pragma mark - 皮肤
+
+- (void)rebuildSkinStrip {
+    for (UIView *v in self.skinStrip.subviews) [v removeFromSuperview];
+    NSArray *skins = [IMESkin allSkins];
+    CGFloat W = self.skinStrip.bounds.size.width;
+    if (W <= 0) return;
+    CGFloat gap = 5, side = 8;
+    CGFloat bw = (W - 2 * side - (skins.count - 1) * gap) / skins.count;
+    for (NSInteger i = 0; i < skins.count; i++) {
+        NSDictionary *s = skins[i];
+        BOOL active = (i == [IMESkin shared].index);
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(side + i * (bw + gap), 4, bw, 34);
+        [b setTitle:s[@"name"] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:(W < 370 ? 10.5 : 12) weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
+        [b setTitleColor:active ? [UIColor whiteColor] : s[@"text"] forState:UIControlStateNormal];
+        b.backgroundColor = active ? s[@"accent"] : [UIColor whiteColor];
+        b.layer.cornerRadius = 6;
+        b.layer.borderWidth = active ? 0 : 1;
+        b.layer.borderColor = [s[@"sep"] CGColor];
+        b.tag = 4000 + i;
+        [b addTarget:self action:@selector(tapSkin:) forControlEvents:UIControlEventTouchUpInside];
+        [self.skinStrip addSubview:b];
+    }
+}
+
+- (void)tapSkin:(UIButton *)sender {
+    [[IMESkin shared] setIndex:sender.tag - 4000];
+    [[IMEStore shared] flush];
+    self.skinPickerOpen = NO;
+    [self layoutAll];
+}
+
+#pragma mark - 模式切换
+
+- (void)setMode:(IMEKeyboardMode)mode {
+    if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
+        [self cancelVoice];
+    }
+    self.mode = mode;
+    self.shiftOn = NO;
+    self.composing = @"";
+    self.candidateSource = IMECandidateSourceNone;
+    self.candidates = @[];
+    self.skinPickerOpen = NO;
+    [self reloadCandidates];
+    [self reloadPredictions];
+    [self layoutAll];
+}
+
+- (void)rebuildModeBar {
+    for (UIView *v in self.modeBar.subviews) [v removeFromSuperview];
+    NSArray *titles = @[@"九键", @"26键", @"英文", @"手写", @"语音", @"符号", @"皮肤"];
+    NSArray<NSNumber *> *modes = @[
+        @(IMEKeyboardModeChinese9), @(IMEKeyboardModeChinese26), @(IMEKeyboardModeEnglish26),
+        @(IMEKeyboardModeHandwriting), @(IMEKeyboardModeVoice), @(IMEKeyboardModeSymbols), @(-1)
+    ];
+    CGFloat W = self.modeBar.bounds.size.width;
+    if (W <= 0) return;
+    IMESkin *sk = [IMESkin shared];
+    CGFloat gap = W < 370 ? 2 : 4;
+    CGFloat side = W < 370 ? 3 : 6;
+    CGFloat bw = (W - 2 * side - 6 * gap) / 7.0;
+    for (NSInteger i = 0; i < titles.count; i++) {
+        NSInteger m = modes[i].integerValue;
+        BOOL active = (m == -1) ? self.skinPickerOpen
+            : (self.mode == m) || (m == IMEKeyboardModeSymbols && self.mode == IMEKeyboardModeNumbers);
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(side + i * (bw + gap), 2, bw, kModeBarHeight - 4);
+        [b setTitle:titles[i] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:(W < 370 ? 10.5 : 12.5) weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
+        [b setTitleColor:active ? [UIColor whiteColor] : sk.textColor forState:UIControlStateNormal];
+        b.backgroundColor = active ? sk.accent : [UIColor whiteColor];
+        b.layer.cornerRadius = 5;
+        b.tag = 3000 + i;
+        [b addTarget:self action:@selector(tapMode:) forControlEvents:UIControlEventTouchUpInside];
+        [self.modeBar addSubview:b];
+    }
+}
+
+- (void)tapMode:(UIButton *)sender {
+    NSInteger idx = sender.tag - 3000;
+    if (idx == 6) {
+        self.skinPickerOpen = !self.skinPickerOpen;
+        [self layoutAll];
+        return;
+    }
+    if (idx == 5) {
+        [self setMode:(self.mode == IMEKeyboardModeSymbols || self.mode == IMEKeyboardModeNumbers)
+                      ? IMEKeyboardModeChinese9 : IMEKeyboardModeSymbols];
+        return;
+    }
+    [self setMode:(IMEKeyboardMode)idx];
+}
+
+#pragma mark - 顶部联想 / 拼音回显
+
+- (NSString *)currentContext {
+    NSString *before = self.textDocumentProxy.documentContextBeforeInput ?: @"";
+    return [[IMEEngine shared] chineseContextFrom:before maxLength:6];
+}
+
+- (void)reloadPredictions {
+    if (self.composing.length > 0) {
+        self.predictions = @[];
+    } else {
+        self.predictions = [[IMEEngine shared] predictionsForContext:[self currentContext]];
+    }
+    [self layoutTopBar];
+}
+
+- (void)layoutTopBar {
+    UIScrollView *sv = self.topScroll;
+    for (UIView *v in sv.subviews) [v removeFromSuperview];
+    CGFloat h = sv.bounds.size.height;
+    CGFloat x = 10;
+    IMESkin *sk = [IMESkin shared];
+
+    if (self.composing.length > 0) {
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 240, h)];
+        lab.text = self.composing;
+        lab.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+        lab.textColor = sk.accent;
+        [sv addSubview:lab];
+        x += MIN(250, [self.composing sizeWithAttributes:@{NSFontAttributeName: lab.font}].width + 24);
+
+        UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
+        clear.frame = CGRectMake(x, 4, 44, h - 8);
+        [clear setTitle:@"清除" forState:UIControlStateNormal];
+        clear.titleLabel.font = [UIFont systemFontOfSize:13];
+        [clear setTitleColor:sk.accent forState:UIControlStateNormal];
+        [clear addTarget:self action:@selector(clearComposing) forControlEvents:UIControlEventTouchUpInside];
+        [sv addSubview:clear];
+        x += 52;
+    } else {
+        UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 54, h)];
+        brand.text = @"极跃";
+        brand.font = [UIFont boldSystemFontOfSize:14];
+        brand.textColor = sk.accent;
+        [sv addSubview:brand];
+        x += 60;
+
+        if (self.predictions.count == 0) {
+            UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
+            hint.text = [NSString stringWithFormat:@"打字自动记忆 · 选过的词下次排最前 · %@", sk.name];
+            hint.font = [UIFont systemFontOfSize:12];
+            hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
+            [sv addSubview:hint];
+            x += 340;
+        } else {
+            for (NSString *w in self.predictions) {
+                CGFloat bw = MAX(44, [w sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:16]}].width + 22);
+                UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+                b.frame = CGRectMake(x, 3, bw, h - 6);
+                [b setTitle:w forState:UIControlStateNormal];
+                [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+                b.titleLabel.font = [UIFont systemFontOfSize:16];
+                b.backgroundColor = sk.specialKeyBg;
+                b.layer.cornerRadius = 6;
+                objc_setAssociatedObject(b, "ime_word", w, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                [b addTarget:self action:@selector(tapPrediction:) forControlEvents:UIControlEventTouchUpInside];
+                [sv addSubview:b];
+                x += bw + 6;
+            }
+        }
+    }
+    sv.contentSize = CGSizeMake(x + 10, h);
+    sv.contentOffset = CGPointZero;
+}
+
+- (void)tapPrediction:(UIButton *)sender {
+    NSString *w = objc_getAssociatedObject(sender, "ime_word");
+    if (w.length == 0) return;
+    NSString *ctx = [self currentContext];
+    [self.textDocumentProxy insertText:w];
+    if (ctx.length) [[IMEEngine shared] learnPrediction:w after:ctx];
+    [self reloadPredictions];
+}
+
+#pragma mark - 候选栏
+
+- (void)reloadCandidates {
+    if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
+        self.candidates = [[IMEEngine shared] candidatesForInput:self.composing];
+    } else if (self.candidateSource == IMECandidateSourceHandwriting) {
+        // 由 handwritingChanged 填入
+    } else {
+        self.candidates = @[];
+    }
+    [self layoutCandidateBar];
+}
+
+- (void)layoutCandidateBar {
+    UIScrollView *sv = self.candidateScroll;
+    for (UIView *v in sv.subviews) [v removeFromSuperview];
+    CGFloat h = sv.bounds.size.height;
+    CGFloat x = 8;
+    IMESkin *sk = [IMESkin shared];
+
+    if (self.candidates.count > 0) {
+        for (NSInteger i = 0; i < self.candidates.count; i++) {
+            NSString *w = self.candidates[i];
+            CGFloat bw = MAX(46, [w sizeWithAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:18]}].width + 22);
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.frame = CGRectMake(x, 4, bw, h - 8);
+            [b setTitle:w forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:18];
+            if (i == 0) {
+                [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+                b.backgroundColor = sk.accent;
+            } else {
+                [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+                b.backgroundColor = [UIColor clearColor];
+            }
+            b.layer.cornerRadius = 6;
+            objc_setAssociatedObject(b, "ime_word", w, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            [b addTarget:self action:@selector(tapCandidate:) forControlEvents:UIControlEventTouchUpInside];
+            [sv addSubview:b];
+            x += bw + 2;
+        }
+    } else {
+        NSArray *quick = @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"（", @"）", @"…"];
+        for (NSString *p in quick) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.frame = CGRectMake(x, 4, 40, h - 8);
+            [b setTitle:p forState:UIControlStateNormal];
+            [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:18];
+            b.backgroundColor = [UIColor clearColor];
+            b.layer.cornerRadius = 6;
+            objc_setAssociatedObject(b, "ime_word", p, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            [b addTarget:self action:@selector(tapPunctuation:) forControlEvents:UIControlEventTouchUpInside];
+            [sv addSubview:b];
+            x += 42;
+        }
+    }
+    sv.contentSize = CGSizeMake(x + 10, h);
+    sv.contentOffset = CGPointZero;
+}
+
+- (void)tapCandidate:(UIButton *)sender {
+    NSString *w = objc_getAssociatedObject(sender, "ime_word");
+    if (w.length == 0) return;
+    if (self.candidateSource == IMECandidateSourceHandwriting) {
+        [self commitText:w];
+        [self.handwritingView clearAll];
+        self.candidateSource = IMECandidateSourceNone;
+        self.candidates = @[];
+        [self layoutCandidateBar];
+    } else {
+        [self commitCandidate:w];
+    }
+}
+
+- (void)tapPunctuation:(UIButton *)sender {
+    NSString *p = objc_getAssociatedObject(sender, "ime_word");
+    if (p.length) [self.textDocumentProxy insertText:p];
+}
+
+- (void)commitCandidate:(NSString *)word {
+    NSString *input = self.composing;
+    NSString *ctx = [self currentContext];
+    [self.textDocumentProxy insertText:word];
+    [[IMEEngine shared] learnSelection:word forInput:input];
+    if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+    [[IMEStore shared] flush];
+    self.composing = @"";
+    self.candidateSource = IMECandidateSourceNone;
+    [self reloadCandidates];
+    [self reloadPredictions];
+}
+
+- (void)commitText:(NSString *)text {
+    if (text.length == 0) return;
+    [self.textDocumentProxy insertText:text];
+    [self reloadPredictions];
+}
+
+#pragma mark - 手写
+
+- (void)handwritingChanged {
+    if (self.mode != IMEKeyboardModeHandwriting) return;
+    self.candidateSource = IMECandidateSourceHandwriting;
+    self.candidates = [self.handwritingView recognizeCandidatesWithLimit:10];
+    [self layoutCandidateBar];
+}
+
+#pragma mark - 语音（键盘内直接识别，不跳转）
+
+- (void)startVoice {
+    self.voiceRecording = YES;
+    self.voiceText = @"";
+    [self updateVoiceUI];
+    __weak typeof(self) weak = self;
+    [IMEVoiceRecorder shared].onPartial = ^(NSString *text) {
+        weak.voiceText = text ?: @"";
+        [weak updateVoiceUI];
+    };
+    [IMEVoiceRecorder shared].onFinish = ^(NSString *text, NSString *errMsg) {
+        weak.voiceRecording = NO;
+        weak.voiceText = text ?: @"";
+        [weak updateVoiceUI];
+        if (errMsg.length) weak.voiceStatusLabel.text = errMsg;
+    };
+    [[IMEVoiceRecorder shared] start];
+}
+
+- (void)stopVoice {
+    [[IMEVoiceRecorder shared] stop];
+    self.voiceRecording = NO;
+    [self updateVoiceUI];
+}
+
+- (void)cancelVoice {
+    if ([IMEVoiceRecorder shared].recording) [[IMEVoiceRecorder shared] cancel];
+    self.voiceRecording = NO;
+}
+
+- (void)updateVoiceUI {
+    if (!self.voiceStatusLabel) return;
+    IMESkin *sk = [IMESkin shared];
+    self.voiceStatusLabel.textColor = sk.accent;
+    self.voiceStatusLabel.text = self.voiceRecording ? @"正在聆听，请说话…" :
+        (self.voiceText.length ? @"识别完成，点「上屏」插入" : @"点「开始录音」在键盘内语音输入");
+    self.voiceTextLabel.text = self.voiceText.length ? self.voiceText : @"识别结果会显示在这里";
+    self.voiceTextLabel.textColor = self.voiceText.length ? sk.textColor : [UIColor colorWithRed:0.55 green:0.58 blue:0.63 alpha:1.0];
+    [self.voiceToggleButton setTitle:self.voiceRecording ? @"停止录音" : @"开始录音" forState:UIControlStateNormal];
+    self.voiceToggleButton.backgroundColor = sk.accent;
+    self.voiceCommitButton.enabled = self.voiceText.length > 0;
+}
+
+#pragma mark - 键面
+
+- (UIButton *)makeKey:(NSString *)title frame:(CGRect)frame special:(BOOL)special tag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = frame;
+    b.tag = tag;
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:(title.length > 2 ? 12.0 : 20) weight:UIFontWeightRegular];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.6;
+    b.titleLabel.numberOfLines = title.length > 2 ? 2 : 1;
+    IMESkin *sk = [IMESkin shared];
+    [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+    b.backgroundColor = special ? sk.specialKeyBg : sk.keyBg;
+    b.layer.cornerRadius = 6;
+    b.layer.shadowColor = [UIColor colorWithRed:0 green:0 blue:0 alpha:0.10].CGColor;
+    b.layer.shadowOffset = CGSizeMake(0, 1);
+    b.layer.shadowRadius = 0;
+    [b addTarget:self action:@selector(tapKey:) forControlEvents:UIControlEventTouchUpInside];
+    [self.keysContainer addSubview:b];
+    return b;
+}
+
+- (void)rebuildKeys {
+    UIView *box = self.keysContainer;
+    for (UIView *v in box.subviews) [v removeFromSuperview];
+
+    CGFloat W = box.bounds.size.width, H = box.bounds.size.height;
+    if (W <= 0 || H <= 0) return;
+    CGFloat gap = self.keyGap, side = self.keySide, topGap = 5;
+    CGFloat rowH = MAX(28, (H - topGap - 3 * gap) / 4.0);
+    CGFloat bottomY = topGap + 3 * (rowH + gap);
+
+    if (self.mode == IMEKeyboardModeHandwriting) {
+        self.handwritingView.frame = CGRectMake(0, 0, W, H - rowH - gap);
+        self.handwritingView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [box addSubview:self.handwritingView];
+        [self drawBottomRowY:(H - rowH) rowH:rowH handwriting:YES];
+        return;
+    }
+
+    if (self.mode == IMEKeyboardModeVoice) {
+        CGFloat ph = H - rowH - gap;
+        IMESkin *sk = [IMESkin shared];
+        UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, W, ph)];
+        panel.backgroundColor = sk.barBg;
+        [box addSubview:panel];
+
+        self.voiceStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, W - 32, 22)];
+        self.voiceStatusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        [panel addSubview:self.voiceStatusLabel];
+
+        self.voiceTextLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, W - 32, MAX(30, ph - 90))];
+        self.voiceTextLabel.font = [UIFont systemFontOfSize:18];
+        self.voiceTextLabel.numberOfLines = 0;
+        [panel addSubview:self.voiceTextLabel];
+
+        CGFloat btnW = (W - 40) / 2.0;
+        self.voiceToggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        self.voiceToggleButton.frame = CGRectMake(16, ph - 44, btnW, 36);
+        [self.voiceToggleButton setTitle:@"开始录音" forState:UIControlStateNormal];
+        [self.voiceToggleButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.voiceToggleButton.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+        self.voiceToggleButton.layer.cornerRadius = 7;
+        [self.voiceToggleButton addTarget:self action:@selector(tapVoiceToggle) forControlEvents:UIControlEventTouchUpInside];
+        [panel addSubview:self.voiceToggleButton];
+
+        self.voiceCommitButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        self.voiceCommitButton.frame = CGRectMake(24 + btnW, ph - 44, btnW, 36);
+        [self.voiceCommitButton setTitle:@"上屏" forState:UIControlStateNormal];
+        [self.voiceCommitButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.voiceCommitButton.backgroundColor = [UIColor colorWithRed:0.20 green:0.70 blue:0.35 alpha:1.0];
+        self.voiceCommitButton.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+        self.voiceCommitButton.layer.cornerRadius = 7;
+        [self.voiceCommitButton addTarget:self action:@selector(tapVoiceCommit) forControlEvents:UIControlEventTouchUpInside];
+        [panel addSubview:self.voiceCommitButton];
+
+        [self updateVoiceUI];
+        [self drawBottomRowY:(H - rowH) rowH:rowH handwriting:NO];
+        return;
+    }
+
+    if (self.mode == IMEKeyboardModeChinese9) {
+        [self drawRow:@[@"1 标点", @"2 abc", @"3 def"] y:topGap rowH:rowH indent:0 specials:nil];
+        [self drawRow:@[@"4 ghi", @"5 jkl", @"6 mno"] y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
+        [self drawRow:@[@"7 pqrs", @"8 tuv", @"9 wxyz"] y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:nil];
+        [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
+        return;
+    }
+
+    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
+        NSArray *r1 = self.mode == IMEKeyboardModeNumbers
+            ? @[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0"]
+            : @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"‘"];
+        NSArray *r2 = self.mode == IMEKeyboardModeNumbers
+            ? @[@"-", @"/", @":", @";", @"(", @")", @"¥", @"&", @"@", @"\""]
+            : @[@"’", @"（", @"）", @"《", @"》", @"「", @"」", @"—", @"…", @"·"];
+        NSArray *r3 = self.mode == IMEKeyboardModeNumbers
+            ? @[@"符号", @".", @",", @"?", @"!", @"'", @"删除"]
+            : @[@"数字", @"≈", @"±", @"×", @"÷", @"%", @"删除"];
+        [self drawRow:r1 y:topGap rowH:rowH indent:0 specials:nil];
+        [self drawRow:r2 y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
+        [self drawRow:r3 y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(6)]];
+        [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
+        return;
+    }
+
+    [self drawRow:@[@"q", @"w", @"e", @"r", @"t", @"y", @"u", @"i", @"o", @"p"] y:topGap rowH:rowH indent:0 specials:nil];
+    [self drawRow:@[@"a", @"s", @"d", @"f", @"g", @"h", @"j", @"k", @"l"] y:topGap + rowH + gap rowH:rowH indent:0.5 specials:nil];
+    [self drawRow:@[@"大写", @"z", @"x", @"c", @"v", @"b", @"n", @"m", @"删除"]
+                y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(0), @(8)]];
+    [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
+}
+
+- (void)drawRow:(NSArray<NSString *> *)keys
+              y:(CGFloat)y
+          rowH:(CGFloat)rowH
+        indent:(CGFloat)indent
+       specials:(NSArray<NSNumber *> * _Nullable)specials {
+    CGFloat W = self.keysContainer.bounds.size.width;
+    CGFloat gap = self.keyGap, side = self.keySide;
+    CGFloat indentPx = indent * ((W - 2 * side) / 10.0);
+    CGFloat avail = W - 2 * side - (keys.count - 1) * gap - indentPx;
+    CGFloat unit = avail / (keys.count + 0.25 * (CGFloat)specials.count);
+    CGFloat x = side + indentPx;
+    for (NSInteger i = 0; i < keys.count; i++) {
+        BOOL sp = [specials containsObject:@(i)];
+        CGFloat kw = sp ? unit * 1.25 : unit;
+        [self makeKey:keys[i] frame:CGRectMake(x, y, kw, rowH) special:sp tag:1000 + i];
+        x += kw + gap;
+    }
+}
+
+- (void)drawBottomRowY:(CGFloat)y rowH:(CGFloat)rowH handwriting:(BOOL)handwriting {
+    CGFloat W = self.keysContainer.bounds.size.width;
+    CGFloat gap = self.keyGap, side = self.keySide;
+    CGFloat avail = W - 2 * side - 4 * gap;
+    CGFloat unit = avail / 9.0;
+    CGFloat x = side;
+    self.nextKeyboardButton = [self makeKey:@"切换" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
+    [self.nextKeyboardButton removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
+    [self.nextKeyboardButton addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventTouchUpInside];
+    x += unit + gap;
+
+    if (handwriting) {
+        [self makeKey:@"识别" frame:CGRectMake(x, y, unit * 1.6, rowH) special:NO tag:2010];
+        x += unit * 1.6 + gap;
+        [self makeKey:@"清除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2011];
+        x += unit * 1.4 + gap;
+        [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2012];
+        x += unit * 1.4 + gap;
+        [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 3.2, rowH) special:NO tag:2004];
+        return;
+    }
+
+    [self makeKey:@"123" frame:CGRectMake(x, y, unit * 1.1, rowH) special:YES tag:2002];
+    x += unit * 1.1 + gap;
+    [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 3.4, rowH) special:NO tag:2004];
+    x += unit * 3.4 + gap;
+    [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2006];
+    x += unit * 1.4 + gap;
+    [self makeKey:@"回车" frame:CGRectMake(x, y, unit * 2.0, rowH) special:YES tag:2005];
+}
+
+- (void)tapVoiceToggle {
+    if (self.voiceRecording) [self stopVoice];
+    else [self startVoice];
+}
+
+- (void)tapVoiceCommit {
+    if (self.voiceText.length) {
+        [self commitText:self.voiceText];
+        self.voiceText = @"";
+        [self updateVoiceUI];
+    }
+}
+
+- (void)tapKey:(UIButton *)sender {
+    NSString *t = sender.currentTitle ?: @"";
+    NSInteger tag = sender.tag;
+
+    if (tag == 2001) return;
+    if (tag == 2002) {
+        [self setMode:self.mode == IMEKeyboardModeNumbers ? IMEKeyboardModeChinese9 : IMEKeyboardModeNumbers];
+        return;
+    }
+    if (tag == 2010) {
+        if (self.candidates.count) [self tapCandidate:nil];
+        return;
+    }
+    if (tag == 2011) {
+        [self.handwritingView clearAll];
+        [self handwritingChanged];
+        return;
+    }
+    if (tag == 2012) {
+        [self.handwritingView deleteLastChar];
+        [self handwritingChanged];
+        return;
+    }
+    if (tag == 2004) {
+        if (self.composing.length > 0) {
+            NSString *first = self.candidates.firstObject;
+            if (first.length) [self commitCandidate:first];
+            else { [self.textDocumentProxy insertText:@" "]; self.composing = @""; [self reloadCandidates]; }
+        } else {
+            [self.textDocumentProxy insertText:@" "];
+        }
+        [self reloadPredictions];
+        return;
+    }
+    if (tag == 2005) {
+        if (self.composing.length > 0) {
+            NSString *first = self.candidates.firstObject;
+            if (first.length) [self commitCandidate:first];
+            else { self.composing = @""; [self reloadCandidates]; }
+        } else {
+            [self.textDocumentProxy insertText:@"\n"];
+        }
+        [self reloadPredictions];
+        return;
+    }
+    if ([t isEqualToString:@"删除"]) { [self doBackspace]; return; }
+    if ([t isEqualToString:@"大写"]) { self.shiftOn = !self.shiftOn; [self rebuildKeys]; return; }
+    if ([t isEqualToString:@"符号"] || [t isEqualToString:@"数字"]) {
+        [self setMode:[t isEqualToString:@"符号"] ? IMEKeyboardModeSymbols : IMEKeyboardModeNumbers];
+        return;
+    }
+    if ([t isEqualToString:@"1 标点"]) {
+        [self setMode:IMEKeyboardModeSymbols];
+        return;
+    }
+    if (self.mode == IMEKeyboardModeChinese9) {
+        NSRange r = [t rangeOfString:@" "];
+        if (r.location == 1) {
+            [self typeT9Digit:[t substringToIndex:1]];
+            return;
+        }
+    }
+
+    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
+        [self.textDocumentProxy insertText:t];
+        [self reloadPredictions];
+        return;
+    }
+
+    if (t.length == 1 && ((t.characterAtIndex(0) >= 'a' && t.characterAtIndex(0) <= 'z') ||
+                          (t.characterAtIndex(0) >= 'A' && t.characterAtIndex(0) <= 'Z'))) {
+        [self typeLetter:t.lowercaseString];
+        return;
+    }
+    [self.textDocumentProxy insertText:t];
+    [self reloadPredictions];
+}
+
+- (void)typeT9Digit:(NSString *)digit {
+    self.composing = [self.composing stringByAppendingString:digit];
+    self.candidateSource = IMECandidateSourcePinyin;
+    [self reloadCandidates];
+    [self reloadPredictions];
+}
+
+- (void)typeLetter:(NSString *)ch {
+    if (self.mode == IMEKeyboardModeEnglish26 || self.shiftOn) {
+        [self.textDocumentProxy insertText:self.shiftOn ? ch.uppercaseString : ch];
+        if (self.shiftOn) { self.shiftOn = NO; [self rebuildKeys]; }
+        [self reloadPredictions];
+        return;
+    }
+    self.composing = [self.composing stringByAppendingString:ch];
+    self.candidateSource = IMECandidateSourcePinyin;
+    [self reloadCandidates];
+    [self reloadPredictions];
+}
+
+- (void)doBackspace {
+    if (self.composing.length > 0) {
+        self.composing = [self.composing substringToIndex:self.composing.length - 1];
+        self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
+        [self reloadCandidates];
+        [self reloadPredictions];
+    } else {
+        [self.textDocumentProxy deleteBackward];
+        [self reloadPredictions];
+    }
+}
+
+- (void)clearComposing {
+    self.composing = @"";
+    self.candidateSource = IMECandidateSourceNone;
+    [self reloadCandidates];
+    [self reloadPredictions];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self cancelVoice];
+    [[IMEStore shared] flush];
+}
+
+- (void)dealloc {
+    [self cancelVoice];
+    [[IMEStore shared] flush];
+}
+
+@end

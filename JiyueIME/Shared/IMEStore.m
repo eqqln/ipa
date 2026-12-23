@@ -1,0 +1,246 @@
+#import "IMEStore.h"
+
+static NSString * const kAppGroup = @"group.com.jiyue.ime";
+static NSString * const kMemoryFile = @"JiyueIME/memory.json";
+
+@implementation IMEWordMemory
+@end
+
+@implementation IMEPairMemory
+@end
+
+@interface IMEStore ()
+@property (nonatomic, strong) NSMutableDictionary<NSString *, IMEWordMemory *> *words;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, IMEPairMemory *> *pairs;
+@property (nonatomic, assign) NSInteger sequence;
+@property (nonatomic, strong) NSURL *storageURL;
+@property (nonatomic, assign) BOOL usesAppGroup;
+@property (nonatomic, strong) NSObject *lock;
+@property (nonatomic, assign) BOOL saveScheduled;
+@end
+
+@implementation IMEStore
+
++ (instancetype)shared {
+    static IMEStore *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[IMEStore alloc] init];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lock = [NSObject new];
+        _words = [NSMutableDictionary dictionary];
+        _pairs = [NSMutableDictionary dictionary];
+        _sequence = 0;
+        [self resolveStorage];
+        [self load];
+    }
+    return self;
+}
+
+- (void)resolveStorage {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:kAppGroup];
+    NSURL *base = nil;
+    if (groupURL) {
+        base = [groupURL URLByAppendingPathComponent:@"Library/Application Support" isDirectory:YES];
+        self.usesAppGroup = YES;
+    } else {
+        base = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"] isDirectory:YES];
+        self.usesAppGroup = NO;
+    }
+    NSURL *dir = [base URLByAppendingPathComponent:@"JiyueIME" isDirectory:YES];
+    [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    self.storageURL = [dir URLByAppendingPathComponent:@"memory.json"];
+}
+
+- (NSString *)storagePath {
+    return self.storageURL.path;
+}
+
+- (void)load {
+    NSData *data = [NSData dataWithContentsOfURL:self.storageURL options:0 error:nil];
+    if (!data || data.length == 0) return;
+    NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![root isKindOfClass:[NSDictionary class]]) return;
+    self.sequence = [root[@"seq"] respondsToSelector:@selector(integerValue)] ? [root[@"seq"] integerValue] : 0;
+    self.skinIndex = [root[@"skin"] respondsToSelector:@selector(integerValue)] ? [root[@"skin"] integerValue] : 0;
+    NSArray *ws = root[@"words"];
+    if ([ws isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *d in ws) {
+            if (![d isKindOfClass:[NSDictionary class]]) continue;
+            NSString *w = d[@"w"], *p = d[@"p"];
+            if (![w isKindOfClass:[NSString class]] || w.length == 0) continue;
+            IMEWordMemory *rec = [IMEWordMemory new];
+            rec.word = w;
+            rec.pinyin = [p isKindOfClass:[NSString class]] ? p : @"";
+            rec.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+            rec.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : 0;
+            self.words[w] = rec;
+            if (rec.seq > self.sequence) self.sequence = rec.seq;
+        }
+    }
+    NSArray *ps = root[@"pairs"];
+    if ([ps isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *d in ps) {
+            if (![d isKindOfClass:[NSDictionary class]]) continue;
+            NSString *p = d[@"p"], *n = d[@"n"];
+            if (![p isKindOfClass:[NSString class]] || ![n isKindOfClass:[NSString class]]) continue;
+            IMEPairMemory *rec = [IMEPairMemory new];
+            rec.prev = p; rec.next = n;
+            rec.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+            rec.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : 0;
+            self.pairs[[NSString stringWithFormat:@"%@\u0001%@", p, n]] = rec;
+            if (rec.seq > self.sequence) self.sequence = rec.seq;
+        }
+    }
+}
+
+- (void)saveSoon {
+    @synchronized (self.lock) {
+        if (self.saveScheduled) return;
+        self.saveScheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [self flush];
+        });
+    }
+}
+
+- (void)flush {
+    @synchronized (self.lock) {
+        self.saveScheduled = NO;
+        NSMutableArray *ws = [NSMutableArray arrayWithCapacity:self.words.count];
+        for (IMEWordMemory *r in self.words.allValues) {
+            [ws addObject:@{@"w": r.word, @"p": r.pinyin ?: @"", @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        NSMutableArray *ps = [NSMutableArray arrayWithCapacity:self.pairs.count];
+        for (IMEPairMemory *r in self.pairs.allValues) {
+            [ps addObject:@{@"p": r.prev, @"n": r.next, @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        NSDictionary *root = @{@"v": @3, @"seq": @(self.sequence), @"skin": @(self.skinIndex), @"words": ws, @"pairs": ps};
+        NSError *err = nil;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
+        if (!data) return;
+        [data writeToURL:self.storageURL options:NSDataWritingAtomic error:&err];
+    }
+}
+
+- (void)recordWord:(NSString *)word pinyin:(NSString *)pinyin {
+    if (word.length == 0) return;
+    @synchronized (self.lock) {
+        self.sequence += 1;
+        IMEWordMemory *rec = self.words[word];
+        if (!rec) {
+            rec = [IMEWordMemory new];
+            rec.word = word;
+            rec.hits = 0;
+            self.words[word] = rec;
+        }
+        rec.pinyin = pinyin ?: rec.pinyin ?: @"";
+        rec.hits += 1;
+        rec.seq = self.sequence;
+        [self saveSoon];
+    }
+}
+
+- (void)recordPair:(NSString *)prev next:(NSString *)next {
+    if (prev.length == 0 || next.length == 0) return;
+    @synchronized (self.lock) {
+        NSString *key = [NSString stringWithFormat:@"%@\u0001%@", prev, next];
+        self.sequence += 1;
+        IMEPairMemory *rec = self.pairs[key];
+        if (!rec) {
+            rec = [IMEPairMemory new];
+            rec.prev = prev; rec.next = next; rec.hits = 0;
+            self.pairs[key] = rec;
+        }
+        rec.hits += 1;
+        rec.seq = self.sequence;
+        [self saveSoon];
+    }
+}
+
+- (NSArray<IMEWordMemory *> *)allWords {
+    @synchronized (self.lock) {
+        return [self.words.allValues sortedArrayUsingComparator:^NSComparisonResult(IMEWordMemory *a, IMEWordMemory *b) {
+            if (b.seq != a.seq) return b.seq > a.seq ? NSOrderedAscending : NSOrderedDescending;
+            return a.word.compare(b.word);
+        }];
+    }
+}
+
+- (NSArray<IMEPairMemory *> *)allPairs {
+    @synchronized (self.lock) {
+        return [self.pairs.allValues sortedArrayUsingComparator:^NSComparisonResult(IMEPairMemory *a, IMEPairMemory *b) {
+            if (b.seq != a.seq) return b.seq > a.seq ? NSOrderedAscending : NSOrderedDescending;
+            return a.prev.compare(b.prev);
+        }];
+    }
+}
+
+- (void)clearAll {
+    @synchronized (self.lock) {
+        [self.words removeAllObjects];
+        [self.pairs removeAllObjects];
+        self.sequence = 0;
+        [self flush];
+    }
+}
+
+- (NSDictionary *)exportDictionary {
+    @synchronized (self.lock) {
+        NSMutableArray *ws = [NSMutableArray array];
+        for (IMEWordMemory *r in self.words.allValues) {
+            [ws addObject:@{@"w": r.word, @"p": r.pinyin ?: @"", @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        NSMutableArray *ps = [NSMutableArray array];
+        for (IMEPairMemory *r in self.pairs.allValues) {
+            [ps addObject:@{@"p": r.prev, @"n": r.next, @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        return @{@"v": @2, @"seq": @(self.sequence), @"words": ws, @"pairs": ps};
+    }
+}
+
+- (BOOL)importDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:[NSDictionary class]]) return NO;
+    @synchronized (self.lock) {
+        NSInteger seq = [dict[@"seq"] respondsToSelector:@selector(integerValue)] ? [dict[@"seq"] integerValue] : 0;
+        NSArray *ws = dict[@"words"];
+        if ([ws isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *d in ws) {
+                NSString *w = d[@"w"];
+                if (![w isKindOfClass:[NSString class]] || w.length == 0) continue;
+                IMEWordMemory *r = self.words[w] ?: [IMEWordMemory new];
+                r.word = w;
+                r.pinyin = [d[@"p"] isKindOfClass:[NSString class]] ? d[@"p"] : @"";
+                r.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+                r.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : seq;
+                self.words[w] = r;
+            }
+        }
+        NSArray *ps = dict[@"pairs"];
+        if ([ps isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *d in ps) {
+                NSString *p = d[@"p"], *n = d[@"n"];
+                if (![p isKindOfClass:[NSString class]] || ![n isKindOfClass:[NSString class]]) continue;
+                NSString *key = [NSString stringWithFormat:@"%@\u0001%@", p, n];
+                IMEPairMemory *r = self.pairs[key] ?: [IMEPairMemory new];
+                r.prev = p; r.next = n;
+                r.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+                r.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : seq;
+                self.pairs[key] = r;
+            }
+        }
+        if (seq > self.sequence) self.sequence = seq;
+        [self flush];
+    }
+    return YES;
+}
+
+@end
