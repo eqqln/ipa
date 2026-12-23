@@ -111,7 +111,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
             rec.prev = p; rec.next = n;
             rec.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
             rec.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : 0;
-            self.pairs[[NSString stringWithFormat:@"%@\u0001%@", p, n]] = rec;
+            self.pairs[[NSString stringWithFormat:@"%@\x01%@", p, n]] = rec;
             if (rec.seq > self.sequence) self.sequence = rec.seq;
         }
     }
@@ -168,7 +168,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 - (void)recordPair:(NSString *)prev next:(NSString *)next {
     if (prev.length == 0 || next.length == 0) return;
     @synchronized (self.lock) {
-        NSString *key = [NSString stringWithFormat:@"%@\u0001%@", prev, next];
+        NSString *key = [NSString stringWithFormat:@"%@\x01%@", prev, next];
         self.sequence += 1;
         IMEPairMemory *rec = self.pairs[key];
         if (!rec) {
@@ -186,7 +186,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     @synchronized (self.lock) {
         return [self.words.allValues sortedArrayUsingComparator:^NSComparisonResult(IMEWordMemory *a, IMEWordMemory *b) {
             if (b.seq != a.seq) return b.seq > a.seq ? NSOrderedAscending : NSOrderedDescending;
-            return a.word.compare(b.word);
+            return [a.word compare:b.word];
         }];
     }
 }
@@ -195,7 +195,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     @synchronized (self.lock) {
         return [self.pairs.allValues sortedArrayUsingComparator:^NSComparisonResult(IMEPairMemory *a, IMEPairMemory *b) {
             if (b.seq != a.seq) return b.seq > a.seq ? NSOrderedAscending : NSOrderedDescending;
-            return a.prev.compare(b.prev);
+            return [a.prev compare:b.prev];
         }];
     }
 }
@@ -245,7 +245,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
             for (NSDictionary *d in ps) {
                 NSString *p = d[@"p"], *n = d[@"n"];
                 if (![p isKindOfClass:[NSString class]] || ![n isKindOfClass:[NSString class]]) continue;
-                NSString *key = [NSString stringWithFormat:@"%@\u0001%@", p, n];
+                NSString *key = [NSString stringWithFormat:@"%@\x01%@", p, n];
                 IMEPairMemory *r = self.pairs[key] ?: [IMEPairMemory new];
                 r.prev = p; r.next = n;
                 r.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
