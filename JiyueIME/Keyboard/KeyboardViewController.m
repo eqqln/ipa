@@ -61,6 +61,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) NSInteger selectedCandidateIndex;
 @property (nonatomic, assign) BOOL abcSelectMode;
 @property (nonatomic, assign) BOOL layingOut;
+@property (nonatomic, assign) CGSize lastLayoutSize;
 @end
 
 @implementation KeyboardViewController
@@ -208,6 +209,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.skinStrip.backgroundColor = sk.barBg;
     [self.view viewWithTag:991].backgroundColor = sk.separator;
     self.handwritingView.backgroundColor = sk.barBg;
+    [self rebuildAllForCurrentState];
+}
+
+/* 仅重建依赖尺寸/模式的内容，不碰颜色，避免 layoutSubviews 里递归触发布局 */
+- (void)rebuildAllForCurrentState {
     [self layoutTopBar];
     [self layoutCandidateBar];
     [self rebuildModeBar];
@@ -268,7 +274,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.skinStrip.frame = CGRectMake(self.sidePad, y4, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
 
-        [self applySkin];
+        CGSize nowSize = self.view.bounds.size;
+        if (!CGSizeEqualToSize(self.lastLayoutSize, nowSize)) {
+            self.lastLayoutSize = nowSize;
+            [self rebuildAllForCurrentState];
+        }
     } @catch (NSException *e) {
         [[IMEDiag shared] logEvent:@"kb_layout_exception" info:@{@"reason": e.reason ?: @""}];
         [[IMEDiag shared] report:@"kb_layout_exception" role:@"keyboard"
@@ -311,6 +321,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [[IMEStore shared] flush];
     self.skinPickerOpen = NO;
     [self layoutAll];
+    [self applySkin];
 }
 
 #pragma mark - 模式切换
@@ -319,7 +330,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
         [self cancelVoice];
     }
-    self.mode = mode;
+    _mode = mode;
     self.shiftOn = NO;
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
@@ -330,6 +341,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self reloadCandidates];
     [self reloadPredictions];
     [self layoutAll];
+    [self rebuildModeBar];
+    [self rebuildKeys];
 }
 
 - (void)rebuildModeBar {
@@ -367,6 +380,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (idx == 6) {
         self.skinPickerOpen = !self.skinPickerOpen;
         [self layoutAll];
+        [self rebuildKeys];
         return;
     }
     if (idx == 5) {
