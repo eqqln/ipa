@@ -10,9 +10,6 @@ static NSString * const kTokenKey = @"shell.member.token";
 static NSString * const kUserKey  = @"shell.member.username";
 static NSString * const kCookieName = @"ipa_member_sess";
 
-@interface MemberProfile ()
-@property (nonatomic, copy, readwrite) NSArray<NSString *> *capabilityNames;
-@end
 @implementation MemberProfile
 - (instancetype)init {
     if ((self = [super init])) {
