@@ -57,17 +57,34 @@ static NSError *iErr(NSString *msg) {
         [NSString stringWithFormat:@"%@/api/plugin/dylib?file=%@", base,
             [file stringByAddingPercentEncodingWithAllowedCharacters:
                 [NSCharacterSet URLQueryAllowedCharacterSet]]],
-        [NSString stringWithFormat:@"%@/api/plugin/dylib", base],
     ];
     for (NSString *u in urls) {
-        NSData *d = [NSData dataWithContentsOfURL:[NSURL URLWithString:u]];
-        // 必须是 Mach-O（0xCF 0xFA 0xED 0xFE 或 0xCA 0xFE 0xBA 0xBE），防止把 HTML 错误页当插件
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:u]
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:30];
+        __block NSData *d = nil;
+        __block NSHTTPURLResponse *resp = nil;
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                if (!error) { d = data; resp = (NSHTTPURLResponse *)response; }
+                dispatch_semaphore_signal(sem);
+            }];
+        [task resume];
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        // 必须是 Mach-O（0xCF 0xFA 0xED 0xFE / 0xCE 0xFA 0xED 0xFE / 0xCA 0xFE 0xBA 0xBE），防止把 HTML 错误页当插件
         if (d.length < 10000) continue;
         const uint8_t *b = d.bytes;
         BOOL machO = (b[0] == 0xCF && b[1] == 0xFA && b[2] == 0xED && b[3] == 0xFE) ||
                      (b[0] == 0xCE && b[1] == 0xFA && b[2] == 0xED && b[3] == 0xFE) ||
                      (b[0] == 0xCA && b[1] == 0xFE && b[2] == 0xBA && b[3] == 0xBE);
         if (!machO) continue;
+        // 站点未修好时会把 VerifyPlugin.dylib 当所有插件返回，必须拒绝错插件
+        NSString *served = resp.allHeaderFields[@"X-Plugin-File"];
+        NSString *disp   = resp.allHeaderFields[@"Content-Disposition"];
+        if (served.length && ![served isEqualToString:file]) continue;
+        if (![file isEqualToString:@"VerifyPlugin.dylib"] &&
+            [disp rangeOfString:@"VerifyPlugin" options:NSCaseInsensitiveSearch].location != NSNotFound) continue;
         NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:file];
         if ([d writeToFile:tmp atomically:YES]) return tmp;
     }

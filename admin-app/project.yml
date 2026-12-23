@@ -28,9 +28,9 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: "清理中心"
-        CFBundleName: "QuChuAdmin"
-        CFBundleIdentifier: "com.ipashell.quchu"
+        CFBundleDisplayName: "极跃IPA后台"
+        CFBundleName: "AdminConsole"
+        CFBundleIdentifier: "com.ipashell.admin"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UILaunchScreen: {}
@@ -41,8 +41,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
     settings:
-      PRODUCT_NAME: QuChuAdmin
-      PRODUCT_BUNDLE_IDENTIFIER: com.ipashell.quchu
+      PRODUCT_NAME: AdminConsole
+      PRODUCT_BUNDLE_IDENTIFIER: com.ipashell.admin
       CODE_SIGNING_ALLOWED: NO
       CODE_SIGNING_REQUIRED: NO
       CODE_SIGN_IDENTITY: ""

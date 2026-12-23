@@ -1,0 +1,111 @@
+# 一次编译 4 个可全能签安装的 IPA（全部对齐 ipa.shengka.net）
+# 产物：IPAShell / IPAShell_授权壳 / IPAShell_授权壳_自定义文案 / 后台管理_AdminConsole
+name: 一键编译四个成品 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'shell-app/**'
+      - 'admin-app/**'
+      - 'tweak/VerifyPlugin.m'
+      - '.github/workflows/build_all.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 查看 Xcode 版本
+        run: xcodebuild -version
+
+      - name: 校验 7 个内置插件为 arm64 Mach-O
+        run: |
+          set -e
+          cd shell-app/Resources/Plugins
+          for f in AppLock AdBlock AuthGuard BrandKit AntiDebug AntiCrash SwipeBack; do
+            test -f "$f.dylib" || { echo "缺 $f.dylib"; exit 1; }
+            printf "%-18s %8s bytes  %s\n" "$f.dylib" "$(stat -f%z $f.dylib)" "$(file -b $f.dylib | cut -c1-46)"
+          done
+
+      - name: 编译 7 插件注入壳
+        run: |
+          chmod +x shell-app/build.sh
+          bash shell-app/build.sh
+
+      - name: 编译后台管理客户端
+        run: |
+          chmod +x admin-app/build.sh
+          bash admin-app/build.sh
+
+      - name: 派生四个成品 IPA
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          STAGE="$(mktemp -d)"
+          APP="shell-app/build/Payload/IPAShell.app"
+
+          # 复核 7 插件 + 验证插件
+          test "$(ls -1 "$APP/Plugins"/*.dat | wc -l | tr -d ' ')" = "7"
+          test -f "$APP/Plugins.zip"
+          test -f "$APP/Frameworks/VerifyPlugin.dylib"
+          rm -rf "$APP/_CodeSignature"
+
+          # ① IPAShell.ipa —— 7 插件工作台（默认服务器 https://ipa.shengka.net）
+          cp -R "$APP" "$STAGE/Payload_IPAShell"
+          mkdir -p "$STAGE/b1/Payload"
+          mv "$STAGE/Payload_IPAShell" "$STAGE/b1/Payload/IPAShell.app"
+          (cd "$STAGE/b1" && zip -qry "$GITHUB_WORKSPACE/artifacts/IPAShell.ipa" Payload)
+
+          # ② IPAShell_授权壳.ipa —— 添加授权 / 添加 IPA 授权
+          cp -R "$APP" "$STAGE/Payload_Auth"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName IPA授权壳' "$STAGE/Payload_Auth/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.ipashell.auth' "$STAGE/Payload_Auth/Info.plist"
+          mkdir -p "$STAGE/b2/Payload"
+          mv "$STAGE/Payload_Auth" "$STAGE/b2/Payload/IPAShell.app"
+          (cd "$STAGE/b2" && zip -qry "$GITHUB_WORKSPACE/artifacts/IPAShell_Auth.ipa" Payload)
+
+          # ③ IPAShell_授权壳_自定义文案.ipa —— 网站白标文案 + 公告
+          cp -R "$APP" "$STAGE/Payload_AuthUI"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName IPA授权壳·自定义文案' "$STAGE/Payload_AuthUI/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.ipashell.auth.ui' "$STAGE/Payload_AuthUI/Info.plist"
+          mkdir -p "$STAGE/b3/Payload"
+          mv "$STAGE/Payload_AuthUI" "$STAGE/b3/Payload/IPAShell.app"
+          (cd "$STAGE/b3" && zip -qry "$GITHUB_WORKSPACE/artifacts/IPAShell_Auth_UI.ipa" Payload)
+
+          # ④ 后台管理_AdminConsole.ipa
+          rm -rf "admin-app/build/Payload/AdminConsole.app/_CodeSignature"
+          cp "admin-app/build/AdminConsole.ipa" "$GITHUB_WORKSPACE/artifacts/AdminConsole.ipa"
+
+          rm -rf "$STAGE"
+          ls -lh artifacts
+          shasum -a 256 artifacts/*.ipa
+
+      - name: 上传四个成品 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: FourIPAs
+          path: artifacts/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 生成下载说明
+        run: |
+          echo "## ✅ 四个成品 IPA 编译完成" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "下载 Artifact \`FourIPAs.zip\`，解压后按下面对应关系重命名：" >> $GITHUB_STEP_SUMMARY
+          echo "| 产物文件 | 交付文件名 | 用途 |" >> $GITHUB_STEP_SUMMARY
+          echo "| --- | --- | --- |" >> $GITHUB_STEP_SUMMARY
+          echo "| IPAShell.ipa | IPAShell.ipa | 7 插件注入工作台 |" >> $GITHUB_STEP_SUMMARY
+          echo "| IPAShell_Auth.ipa | IPAShell_授权壳.ipa | 添加授权 / 添加 IPA 授权 |" >> $GITHUB_STEP_SUMMARY
+          echo "| IPAShell_Auth_UI.ipa | IPAShell_授权壳_自定义文案.ipa | 自定义激活文案 + 公告 |" >> $GITHUB_STEP_SUMMARY
+          echo "| AdminConsole.ipa | 后台管理_AdminConsole.ipa | ipa.shengka.net/admin 后台 |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "四包均未签名，用全能签导入选择证书重签后安装。" >> $GITHUB_STEP_SUMMARY

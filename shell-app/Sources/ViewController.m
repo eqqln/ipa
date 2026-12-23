@@ -84,7 +84,7 @@
     y += 50;
 
     // 服务器配置区
-    self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 如 https://verify.xxx.com"];
+    self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 https://ipa.shengka.net"];
     self.userField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台账号 admin"];
     self.passField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台密码"];
     self.passField.secureTextEntry = YES;
@@ -376,7 +376,7 @@
 #pragma mark - 本地配置存取
 - (void)loadSaved {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    self.serverField.text = [ud stringForKey:kStoredServerKey] ?: @"";
+    self.serverField.text = [ud stringForKey:kStoredServerKey] ?: @"https://ipa.shengka.net";
     self.userField.text   = [ud stringForKey:kStoredUserKey] ?: @"admin";
     self.passField.text   = [ud stringForKey:kStoredPassKey] ?: @"";
     self.customKeyField.text    = [ud stringForKey:kStoredAppKeyKey] ?: @"";

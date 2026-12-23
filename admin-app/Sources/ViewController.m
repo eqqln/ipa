@@ -1,7 +1,8 @@
 #import "ViewController.h"
 #import <WebKit/WebKit.h>
 
-static NSString * const kAdminURL = @"https://quchu.shengka.net/";
+// ipa.shengka.net 后台入口：/admin 由 index.php 映射到新管理后台 SPA
+static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 
 @interface ViewController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) WKWebView *webView;
@@ -279,7 +280,7 @@ static NSString * const kAdminURL = @"https://quchu.shengka.net/";
         decisionHandler(WKNavigationActionPolicyCancel);
         return;
     }
-    if (![url.host isEqualToString:@"quchu.shengka.net"] && navigationAction.navigationType == WKNavigationTypeLinkActivated) {
+    if (![url.host isEqualToString:@"ipa.shengka.net"] && navigationAction.navigationType == WKNavigationTypeLinkActivated) {
         [self openExternally:url];
         decisionHandler(WKNavigationActionPolicyCancel);
         return;

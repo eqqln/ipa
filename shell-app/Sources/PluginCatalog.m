@@ -19,7 +19,8 @@
              @"file": @"AppLock.dylib",
              @"config": @"AppLockConfig.json",
              @"defaultJson": @{ @"password": @"1234",
-                                @"prompt": @"请输入访问密码",
+                                @"password_sha256": @"",
+                                @"prompt": @"请输入密码查看内容",
                                 @"max_fail": @5,
                                 @"lock_seconds": @30,
                                 @"remember": @YES } },
@@ -35,8 +36,8 @@
                                 @"block_splash": @YES,
                                 @"block_reward": @YES,
                                 @"block_web": @YES,
-                                @"class_keywords": @[],
-                                @"url_keywords": @[] } },
+                                @"class_keywords": @"",
+                                @"url_keywords": @"" } },
 
           @{ @"key": @"authguard",
              @"name": @"授权防封",
@@ -54,8 +55,10 @@
              @"file": @"BrandKit.dylib",
              @"config": @"BrandKitConfig.json",
              @"defaultJson": @{ @"enable": @YES,
-                                @"domain": @"",
-                                @"brand_name": @"",
+                                @"old_domain": @"",
+                                @"new_domain": @"",
+                                @"old_brand": @"",
+                                @"new_brand": @"",
                                 @"display_name": @"" } },
 
           @{ @"key": @"antidebug",
@@ -94,10 +97,10 @@
                                 @"swipe_right_back": @YES,
                                 @"webview_gesture": @YES,
                                 @"dismiss_modal": @YES,
-                                @"tab_swipe": @YES,
+                                @"tab_swipe": @NO,
                                 @"haptic": @YES,
                                 @"edge_width": @0,
-                                @"exclude_classes": @[] } },
+                                @"exclude_classes": @"" } },
         ];
     });
     return list;
