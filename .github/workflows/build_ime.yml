@@ -41,4 +41,8 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "下载 Artifact \`JiyueIME.zip\`，解压得到 \`JiyueIME.ipa\`（重命名为「极跃输入法.ipa」）。" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "全能签重签安装后：设置 → 通用 → 键盘 → 添加新键盘 → 极跃输入法 → 允许完全访问。" >> $GITHUB_STEP_SUMMARY
+          echo "- 支持 iOS 13.0 及以上，iPhone 6s ~ 18 Pro Max / iPhone Duo 小屏 / 全屏 / iPad，arm64" >> $GITHUB_STEP_SUMMARY
+          echo "- 宿主 BundleID \`com.jiyue.ime2026\`，键盘扩展 \`com.jiyue.ime2026.keyboard\`，App Group \`group.com.jiyue.ime2026\`" >> $GITHUB_STEP_SUMMARY
+          echo "- IPA 已清除全部残留签名，全能签重签时请开启「重签扩展 / PlugIns」" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "全能签重签安装后：设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 极跃输入法 → 允许完全访问。" >> $GITHUB_STEP_SUMMARY

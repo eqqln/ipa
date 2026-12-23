@@ -10,6 +10,8 @@ static CGFloat const kTopBarHeight = 38.0;
 static CGFloat const kCandidateHeight = 46.0;
 static CGFloat const kModeBarHeight = 30.0;
 
+static CGFloat const kSkinStripHeight = 42.0;
+
 typedef NS_ENUM(NSInteger, IMEKeyboardMode) {
     IMEKeyboardModeChinese9 = 0,
     IMEKeyboardModeChinese26,
@@ -49,6 +51,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL voiceRecording;
 @property (nonatomic, assign) CGFloat keyGap;
 @property (nonatomic, assign) CGFloat keySide;
+@property (nonatomic, assign) CGFloat topBarHeight;
+@property (nonatomic, assign) CGFloat candidateHeight;
+@property (nonatomic, assign) CGFloat modeBarHeight;
+@property (nonatomic, assign) CGFloat sidePad;
 @property (nonatomic, assign) BOOL skinPickerOpen;
 @end
 
@@ -65,9 +71,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.voiceText = @"";
     self.voiceRecording = NO;
     self.skinPickerOpen = NO;
+    self.topBarHeight = kTopBarHeight;
+    self.candidateHeight = kCandidateHeight;
+    self.modeBarHeight = kModeBarHeight;
+    self.sidePad = 0;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
-    self.view.frame = CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, kBaseKeyboardHeight);
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
     self.heightConstraint.active = YES;
 
@@ -130,23 +139,52 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)layoutAll {
     CGFloat W = self.view.bounds.size.width;
     CGFloat bottom = self.view.safeAreaInsets.bottom;
-    CGFloat targetH = kBaseKeyboardHeight + bottom;
-    if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
-        self.heightConstraint.constant = targetH;
-    }
-    CGFloat H = self.view.bounds.size.height;
+    CGRect screen = [UIScreen mainScreen].bounds;
+    BOOL landscape = screen.size.width > screen.size.height ||
+                     self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact;
     BOOL compact = W < 370.0;
     BOOL wide = W > 430.0;
-    self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
-    self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+    BOOL tablet = W >= 600.0;
 
-    self.topScroll.frame = CGRectMake(0, 0, W, kTopBarHeight);
-    self.candidateScroll.frame = CGRectMake(0, kTopBarHeight, W, kCandidateHeight);
-    [self.view viewWithTag:991].frame = CGRectMake(0, kTopBarHeight + kCandidateHeight, W, 1.0);
-    self.modeBar.frame = CGRectMake(0, kTopBarHeight + kCandidateHeight + 1, W, kModeBarHeight);
-    CGFloat ky = kTopBarHeight + kCandidateHeight + 1 + kModeBarHeight + (self.skinPickerOpen ? 42 : 0);
-    self.keysContainer.frame = CGRectMake(0, ky, W, MAX(120, H - ky));
-    self.skinStrip.frame = CGRectMake(0, kTopBarHeight + kCandidateHeight + 1 + kModeBarHeight, W, 42);
+    if (landscape) {
+        self.topBarHeight = 32.0;
+        self.candidateHeight = 38.0;
+        self.modeBarHeight = 26.0;
+        self.keyGap = compact ? 2.0 : 4.0;
+        self.keySide = compact ? 2.0 : 4.0;
+    } else {
+        self.topBarHeight = compact ? 34.0 : kTopBarHeight;
+        self.candidateHeight = compact ? 42.0 : kCandidateHeight;
+        self.modeBarHeight = compact ? 28.0 : kModeBarHeight;
+        self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
+        self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+    }
+    self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
+    CGFloat innerW = W - 2.0 * self.sidePad;
+
+    CGFloat baseH = tablet ? (landscape ? 250.0 : 330.0)
+                  : (compact ? (landscape ? 196.0 : 266.0)
+                             : (wide ? (landscape ? 214.0 : 320.0)
+                                     : (landscape ? 204.0 : kBaseKeyboardHeight)));
+    CGFloat targetH = baseH + bottom;
+    if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
+        self.heightConstraint.constant = targetH;
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    }
+    CGFloat H = self.view.bounds.size.height;
+    CGFloat y1 = self.topBarHeight;
+    CGFloat y2 = y1 + self.candidateHeight;
+    CGFloat y3 = y2 + 1.0;
+    CGFloat y4 = y3 + self.modeBarHeight;
+    CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
+
+    self.topScroll.frame = CGRectMake(self.sidePad, 0, innerW, self.topBarHeight);
+    self.candidateScroll.frame = CGRectMake(self.sidePad, y1, innerW, self.candidateHeight);
+    [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, y2, innerW, 1.0);
+    self.modeBar.frame = CGRectMake(self.sidePad, y3, innerW, self.modeBarHeight);
+    self.keysContainer.frame = CGRectMake(self.sidePad, ky, innerW, MAX(96.0, H - ky));
+    self.skinStrip.frame = CGRectMake(self.sidePad, y4, innerW, kSkinStripHeight);
     self.skinStrip.hidden = !self.skinPickerOpen;
 
     [self applySkin];
@@ -221,7 +259,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         BOOL active = (m == -1) ? self.skinPickerOpen
             : (self.mode == m) || (m == IMEKeyboardModeSymbols && self.mode == IMEKeyboardModeNumbers);
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(side + i * (bw + gap), 2, bw, kModeBarHeight - 4);
+        b.frame = CGRectMake(side + i * (bw + gap), 2, bw, self.modeBarHeight - 4);
         [b setTitle:titles[i] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:(W < 370 ? 10.5 : 12.5) weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
         [b setTitleColor:active ? [UIColor whiteColor] : sk.textColor forState:UIControlStateNormal];
@@ -491,7 +529,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     b.frame = frame;
     b.tag = tag;
     [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:(title.length > 2 ? 12.0 : 20) weight:UIFontWeightRegular];
+    CGFloat fs = title.length > 2 ? MIN(12.0, frame.size.height * 0.36)
+                                  : MIN(20.0, frame.size.height * 0.60);
+    b.titleLabel.font = [UIFont systemFontOfSize:fs weight:UIFontWeightRegular];
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.6;
     b.titleLabel.numberOfLines = title.length > 2 ? 2 : 1;
@@ -514,7 +554,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat W = box.bounds.size.width, H = box.bounds.size.height;
     if (W <= 0 || H <= 0) return;
     CGFloat gap = self.keyGap, side = self.keySide, topGap = 5;
-    CGFloat rowH = MAX(28, (H - topGap - 3 * gap) / 4.0);
+    CGFloat rowH = MAX(18, (H - topGap - 3 * gap) / 4.0);
     CGFloat bottomY = topGap + 3 * (rowH + gap);
 
     if (self.mode == IMEKeyboardModeHandwriting) {
@@ -532,18 +572,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         panel.backgroundColor = sk.barBg;
         [box addSubview:panel];
 
-        self.voiceStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, W - 32, 22)];
-        self.voiceStatusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        self.voiceStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 6, W - 32, 20)];
+        self.voiceStatusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
         [panel addSubview:self.voiceStatusLabel];
 
-        self.voiceTextLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, W - 32, MAX(30, ph - 90))];
-        self.voiceTextLabel.font = [UIFont systemFontOfSize:18];
+        self.voiceTextLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 28, W - 32, MAX(18, ph - 74))];
+        self.voiceTextLabel.font = [UIFont systemFontOfSize:16];
         self.voiceTextLabel.numberOfLines = 0;
         [panel addSubview:self.voiceTextLabel];
 
         CGFloat btnW = (W - 40) / 2.0;
         self.voiceToggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        self.voiceToggleButton.frame = CGRectMake(16, ph - 44, btnW, 36);
+        self.voiceToggleButton.frame = CGRectMake(16, ph - 38, btnW, 30);
         [self.voiceToggleButton setTitle:@"开始录音" forState:UIControlStateNormal];
         [self.voiceToggleButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         self.voiceToggleButton.titleLabel.font = [UIFont boldSystemFontOfSize:15];
@@ -552,7 +592,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [panel addSubview:self.voiceToggleButton];
 
         self.voiceCommitButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        self.voiceCommitButton.frame = CGRectMake(24 + btnW, ph - 44, btnW, 36);
+        self.voiceCommitButton.frame = CGRectMake(24 + btnW, ph - 38, btnW, 30);
         [self.voiceCommitButton setTitle:@"上屏" forState:UIControlStateNormal];
         [self.voiceCommitButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         self.voiceCommitButton.backgroundColor = [UIColor colorWithRed:0.20 green:0.70 blue:0.35 alpha:1.0];

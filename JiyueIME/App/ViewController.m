@@ -6,6 +6,7 @@
 @interface ViewController () <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UILabel *statsLabel;
+@property (nonatomic, strong) UILabel *diagLabel;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) NSArray<NSDictionary *> *rows;
@@ -68,6 +69,19 @@
     openSettings.titleLabel.font = [UIFont boldSystemFontOfSize:13];
     [openSettings addTarget:self action:@selector(openSettings) forControlEvents:UIControlEventTouchUpInside];
     [guide addSubview:openSettings];
+    y += 12;
+
+    // 键盘安装自检（重签后排查「设置里选不到键盘」）
+    UIView *diagCard = [self cardAtY:&y height:126];
+    UILabel *dt = [[UILabel alloc] initWithFrame:CGRectMake(pad + 14, y - 114, W - 2*pad - 28, 22)];
+    dt.text = @"键盘安装自检";
+    dt.font = [UIFont boldSystemFontOfSize:16];
+    [diagCard addSubview:dt];
+    self.diagLabel = [[UILabel alloc] initWithFrame:CGRectMake(pad + 14, y - 88, W - 2*pad - 28, 76)];
+    self.diagLabel.font = [UIFont systemFontOfSize:12];
+    self.diagLabel.numberOfLines = 6;
+    self.diagLabel.textColor = [UIColor secondaryLabelColor];
+    [diagCard addSubview:self.diagLabel];
     y += 12;
 
     // 状态
@@ -175,7 +189,32 @@
     return v;
 }
 
+- (NSString *)keyboardDiagnostics {
+    NSString *hostID = [[NSBundle mainBundle] bundleIdentifier] ?: @"未知";
+    NSString *appex = [[NSBundle mainBundle] pathForResource:@"JiyueKeyboard"
+                                                    ofType:@"appex"
+                                               inDirectory:@"PlugIns"];
+    if (appex.length == 0) {
+        return [NSString stringWithFormat:@"宿主：%@\n键盘扩展：未嵌入（签名工具可能丢弃了 PlugIns）\n系统：iOS %@",
+                hostID, [UIDevice currentDevice].systemVersion];
+    }
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appex stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *extID = info[@"CFBundleIdentifier"] ?: @"未知";
+    NSString *point = info[@"NSExtension"][@"NSExtensionPointIdentifier"] ?: @"未知";
+    NSString *cls = info[@"NSExtension"][@"NSExtensionPrincipalClass"] ?: @"未知";
+    NSString *minOS = info[@"MinimumOSVersion"] ?: @"未知";
+    BOOL prefixOK = [extID hasPrefix:[hostID stringByAppendingString:@"."]];
+    BOOL pointOK = [point isEqualToString:@"com.apple.keyboard-service"];
+    BOOL binOK = [[NSFileManager defaultManager] fileExistsAtPath:[appex stringByAppendingPathComponent:@"JiyueKeyboard"]];
+    return [NSString stringWithFormat:
+            @"宿主：%@  |  扩展：%@\n注册点：%@ %@  |  入口：%@\n扩展最低系统：%@  |  二进制：%@\nBundleID 前缀：%@  |  系统：iOS %@",
+            hostID, extID, point, pointOK ? @"✓" : @"✗", cls,
+            minOS, binOK ? @"✓" : @"✗", prefixOK ? @"匹配 ✓" : @"不匹配 ✗",
+            [UIDevice currentDevice].systemVersion];
+}
+
 - (void)refresh {
+    self.diagLabel.text = [self keyboardDiagnostics];
     IMEEngine *eng = [IMEEngine shared];
     NSDictionary *s = [eng stats];
     self.statsLabel.text = [NSString stringWithFormat:
@@ -220,10 +259,19 @@
 }
 
 - (void)openSettings {
-    NSURL *u = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-    if ([[UIApplication sharedApplication] canOpenURL:u]) {
-        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+    NSURL *kb = [NSURL URLWithString:@"prefs:root=General&path=Keyboard/KEYBOARDS"];
+    UIApplication *app = [UIApplication sharedApplication];
+    if (kb && [app canOpenURL:kb]) {
+        [app openURL:kb options:@{} completionHandler:^(BOOL ok) {
+            if (!ok) {
+                NSURL *u = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+                if (u && [app canOpenURL:u]) [app openURL:u options:@{} completionHandler:nil];
+            }
+        }];
+        return;
     }
+    NSURL *u = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+    if (u && [app canOpenURL:u]) [app openURL:u options:@{} completionHandler:nil];
 }
 
 - (void)exportMemory {

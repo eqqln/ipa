@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # 极跃输入法一键编译（macOS / GitHub Actions）
 # 产出未签名 JiyueIME.ipa：宿主 App + PlugIns/JiyueKeyboard.appex
+# 兼容 iOS 13.0 ~ 最新，全系 iPhone / iPad
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPDIR="$ROOT/JiyueIME"
 BUILD="$APPDIR/build"
 
-echo "===== [1/4] 生成 Xcode 工程 ====="
+echo "===== [1/5] 生成 Xcode 工程 ====="
 cd "$APPDIR"
 xcodegen generate --spec project.yml
 
-echo "===== [2/4] 编译归档（不签名）====="
+echo "===== [2/5] 编译归档（不签名，arm64）====="
 rm -rf "$BUILD/JiyueIME.xcarchive"
 xcodebuild \
   -project "$APPDIR/JiyueIME.xcodeproj" \
@@ -19,13 +20,16 @@ xcodebuild \
   -configuration Release \
   -sdk iphoneos \
   -archivePath "$BUILD/JiyueIME.xcarchive" \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=NO \
+  IPHONEOS_DEPLOYMENT_TARGET=13.0 \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   EXPANDED_CODE_SIGN_IDENTITY="" \
   clean archive
 
-echo "===== [3/4] 打包 IPA 并校验键盘扩展 ====="
+echo "===== [3/5] 组装 Payload 与键盘扩展 ====="
 rm -rf "$BUILD/Payload" "$BUILD/JiyueIME.ipa"
 mkdir -p "$BUILD/Payload"
 cp -R "$BUILD/JiyueIME.xcarchive/Products/Applications/JiyueIME.app" "$BUILD/Payload/"
@@ -41,13 +45,40 @@ if [ ! -d "$APP/PlugIns/JiyueKeyboard.appex" ]; then
   cp -R "$APPEX" "$APP/PlugIns/"
 fi
 
-rm -rf "$APP/_CodeSignature"
-/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APP/PlugIns/JiyueKeyboard.appex/Info.plist"
-ls -lh "$APP/PlugIns/JiyueKeyboard.appex/JiyueKeyboard"
+# 清掉所有 _CodeSignature，交给全能签统一深度重签，避免嵌套签名不一致导致键盘不显示
+find "$APP" -name '_CodeSignature' -type d -prune -exec rm -rf {} +
+find "$APP" -name 'CodeResources' -type f -delete
+
+echo "===== [4/5] 校验宿主与键盘扩展 ====="
+APP_PLIST="$APP/Info.plist"
+EXT="$APP/PlugIns/JiyueKeyboard.appex"
+EXT_PLIST="$EXT/Info.plist"
+test -f "$EXT/JiyueKeyboard" || { echo "键盘扩展可执行文件缺失"; exit 1; }
+test -f "$APP/JiyueIME" || { echo "宿主可执行文件缺失"; exit 1; }
+
+echo "宿主 BundleID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
+echo "宿主 PackageType: $(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$APP_PLIST")"
+echo "宿主最低系统: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PLIST")"
+echo "扩展 BundleID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
+echo "扩展 PackageType: $(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")"
+echo "扩展最低系统: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$EXT_PLIST")"
+echo "扩展 PointID: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
+echo "扩展 PrincipalClass: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST")"
+echo "扩展 PrimaryCategory: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrimaryCategory' "$EXT_PLIST")"
+echo "扩展 RequestsOpenAccess: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess' "$EXT_PLIST")"
+
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")" = "XPC!" || { echo "扩展 PackageType 错误"; exit 1; }
+test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")" = "com.apple.keyboard-service" || { echo "扩展注册点错误"; exit 1; }
+HOST_BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
+EXT_BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
+case "$EXT_BID" in "$HOST_BID".*) ;; *) echo "扩展 BundleID 未以宿主 BundleID 开头，iOS 将拒绝加载键盘"; exit 1;; esac
+lipo -info "$APP/JiyueIME" | grep -q 'arm64' || { echo "宿主缺少 arm64"; exit 1; }
+lipo -info "$EXT/JiyueKeyboard" | grep -q 'arm64' || { echo "扩展缺少 arm64"; exit 1; }
+echo "校验通过：宿主与键盘扩展同属 $HOST_BID，arm64，无残留签名"
 
 cd "$BUILD"
 zip -qry JiyueIME.ipa Payload
 
-echo "===== [4/4] 完成 ====="
+echo "===== [5/5] 完成 ====="
 ls -lh "$BUILD/JiyueIME.ipa"
 echo "产物: $BUILD/JiyueIME.ipa"

@@ -1,7 +1,6 @@
 #import "IMEStore.h"
 
-static NSString * const kAppGroup = @"group.com.jiyue.ime";
-static NSString * const kMemoryFile = @"JiyueIME/memory.json";
+static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 
 @implementation IMEWordMemory
 @end
@@ -43,9 +42,26 @@ static NSString * const kMemoryFile = @"JiyueIME/memory.json";
     return self;
 }
 
+- (NSArray<NSString *> *)candidateAppGroups {
+    NSMutableArray *groups = [NSMutableArray arrayWithObject:kAppGroup];
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    NSString *host = [bid hasSuffix:@".keyboard"] ? [bid substringToIndex:bid.length - 9] : bid;
+    if (host.length > 0) {
+        [groups addObject:[NSString stringWithFormat:@"group.%@", host]];
+        NSString *base = [[host componentsSeparatedByString:@"."] firstObject];
+        if (base.length > 0) [groups addObject:[NSString stringWithFormat:@"group.%@.ime", base]];
+    }
+    [groups addObject:@"group.com.jiyue.ime"];
+    return groups;
+}
+
 - (void)resolveStorage {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:kAppGroup];
+    NSURL *groupURL = nil;
+    for (NSString *g in [self candidateAppGroups]) {
+        groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:g];
+        if (groupURL) break;
+    }
     NSURL *base = nil;
     if (groupURL) {
         base = [groupURL URLByAppendingPathComponent:@"Library/Application Support" isDirectory:YES];
