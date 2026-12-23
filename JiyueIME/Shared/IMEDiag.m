@@ -86,7 +86,7 @@ static NSDictionary *imeMachOSignInfo(NSString *binPath) {
             res[@"signature_valid_range"] = (dataoff + datasize <= d.length) ? @YES : @NO;
         } else if (cmd == LC_BUILD_VERSION && off + 24 <= limit) {
             uint32_t plat = 0, minos = 0, sdk = 0;
-            memcpy(&uint32_tplat, b + off + 8, 4);
+            memcpy(&plat, b + off + 8, 4);
             memcpy(&minos, b + off + 12, 4);
             memcpy(&sdk, b + off + 16, 4);
             res[@"platform"] = @(plat);
@@ -199,7 +199,7 @@ static NSDictionary *imeBundleSignInfo(NSString *bundlePath, NSString *binName) 
         if (appex.length == 0) {
             d[@"appex_signature"] = @{@"exists": @NO};
         } else {
-            NSMutableDictionary *ap = [[imeBundleSignInfo(appex, @"JiyueKeyboard") mutableCopy]];
+            NSMutableDictionary *ap = [imeBundleSignInfo(appex, @"JiyueKeyboard") mutableCopy];
             ap[@"info"] = [NSDictionary dictionaryWithContentsOfFile:[appex stringByAppendingPathComponent:@"Info.plist"]] ?: @{};
             d[@"appex_signature"] = ap;
         }
