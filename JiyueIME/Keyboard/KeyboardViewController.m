@@ -5,6 +5,7 @@
 #import "IMESkin.h"
 #import "IMEHandwriting.h"
 #import "IMEVoice.h"
+#import "IMEDiag.h"
 
 static CGFloat const kBaseKeyboardHeight = 300.0;
 static CGFloat const kTopBarHeight = 38.0;
@@ -67,8 +68,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)viewDidLoad {
     @try {
         [super viewDidLoad];
+        [[IMEDiag shared] logEvent:@"kb_viewDidLoad" info:nil];
         [self buildKeyboardUI];
+        [[IMEDiag shared] logEvent:@"kb_UIReady" info:@{@"full_access": self.hasFullAccess ? @YES : @NO}];
+        [[IMEDiag shared] report:@"kb_boot" role:@"keyboard"
+                           extra:@{@"has_full_access": self.hasFullAccess ? @YES : @NO,
+                                   @"needs_switch_key": self.needsInputModeSwitchKey ? @YES : @NO}
+                      synchronous:NO];
     } @catch (NSException *e) {
+        [[IMEDiag shared] logEvent:@"kb_exception" info:@{@"reason": e.reason ?: @""}];
+        [[IMEDiag shared] report:@"kb_exception" role:@"keyboard"
+                           extra:@{@"exception": e.reason ?: @"", @"name": e.name ?: @""}
+                      synchronous:YES];
         NSLog(@"[JiyueIME] 键盘初始化异常：%@", e.reason);
         [self installFallbackUI];
     }
@@ -259,6 +270,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         [self applySkin];
     } @catch (NSException *e) {
+        [[IMEDiag shared] logEvent:@"kb_layout_exception" info:@{@"reason": e.reason ?: @""}];
+        [[IMEDiag shared] report:@"kb_layout_exception" role:@"keyboard"
+                           extra:@{@"exception": e.reason ?: @""} synchronous:NO];
         NSLog(@"[JiyueIME] 布局异常：%@", e.reason);
     } @finally {
         self.layingOut = NO;
@@ -429,7 +443,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
-            hint.text = [NSString stringWithFormat:@"打字自动记忆 · 选过的词下次排最前 · %@", sk.name];
+            hint.text = [NSString stringWithFormat:@"v1.6.0 已启动 · 选过的词下次排最前 · %@", sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
@@ -921,6 +935,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)tapKey:(UIButton *)sender {
     NSString *t = sender.currentTitle ?: @"";
     NSInteger tag = sender.tag;
+
+    static BOOL reportedFirstKey = NO;
+    if (!reportedFirstKey) {
+        reportedFirstKey = YES;
+        [[IMEDiag shared] logEvent:@"kb_first_key" info:@{@"key": t}];
+        [[IMEDiag shared] report:@"kb_first_key" role:@"keyboard" extra:nil synchronous:NO];
+    }
 
     if (tag == 2001) return;
     if (tag == 2002) {

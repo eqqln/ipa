@@ -3,11 +3,13 @@
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
+#import "IMEDiag.h"
 
 @interface ViewController () <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UILabel *statsLabel;
 @property (nonatomic, strong) UILabel *diagLabel;
+@property (nonatomic, strong) UILabel *diagDetailLabel;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) NSArray<NSDictionary *> *rows;
@@ -37,6 +39,8 @@
 
     [self buildUI];
     [self refresh];
+    [[IMEDiag shared] logEvent:@"host_launch" info:nil];
+    [[IMEDiag shared] report:@"host_launch" role:@"host" extra:nil synchronous:NO];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -158,6 +162,28 @@
         self.diagLabel.frame = CGRectMake(ip, cy, innerW, 70);
         [card addSubview:self.diagLabel];
         cy += 82;
+
+        self.diagDetailLabel = [self labelWithText:@""
+                                             font:[UIFont systemFontOfSize:11]
+                                            color:[UIColor secondaryLabelColor] lines:0];
+        self.diagDetailLabel.frame = CGRectMake(ip, cy, innerW, 70);
+        [card addSubview:self.diagDetailLabel];
+        cy += 82;
+
+        UIButton *uploadDiag = [UIButton buttonWithType:UIButtonTypeSystem];
+        uploadDiag.frame = CGRectMake(ip, cy, 170, 32);
+        [uploadDiag setTitle:@"立即上报后台诊断" forState:UIControlStateNormal];
+        uploadDiag.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        [uploadDiag addTarget:self action:@selector(uploadDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:uploadDiag];
+
+        UIButton *copyDiag = [UIButton buttonWithType:UIButtonTypeSystem];
+        copyDiag.frame = CGRectMake(ip + 178, cy, 140, 32);
+        [copyDiag setTitle:@"复制诊断 JSON" forState:UIControlStateNormal];
+        copyDiag.titleLabel.font = [UIFont systemFontOfSize:13];
+        [copyDiag addTarget:self action:@selector(copyDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:copyDiag];
+        cy += 42;
 
         CGRect f = card.frame;
         f.size.height = cy;
@@ -315,6 +341,7 @@
 
 - (void)refresh {
     self.diagLabel.text = [self keyboardDiagnostics];
+    self.diagDetailLabel.text = [[IMEDiag shared] summaryText];
     IMEEngine *eng = [IMEEngine shared];
     NSDictionary *s = [eng stats];
     self.statsLabel.text = [NSString stringWithFormat:
@@ -328,9 +355,13 @@
     CGRect df = self.diagLabel.frame;
     df.size.height = MAX(70, dh);
     self.diagLabel.frame = df;
+    CGFloat ddh = [self heightForLabel:self.diagDetailLabel width:innerW];
+    CGRect ddf = self.diagDetailLabel.frame;
+    ddf.size.height = MAX(70, ddh);
+    self.diagDetailLabel.frame = ddf;
     UIView *diagCard = self.diagLabel.superview;
     CGRect dcf = diagCard.frame;
-    dcf.size.height = CGRectGetMaxY(df) + 12;
+    dcf.size.height = CGRectGetMaxY(ddf) + 42;
     diagCard.frame = dcf;
 
     CGFloat sh = [self heightForLabel:self.statsLabel width:innerW];
@@ -380,6 +411,24 @@
             b.titleLabel.font = [UIFont systemFontOfSize:11 weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
         }
     }
+}
+
+- (void)uploadDiagnostics {
+    NSDictionary *res = [[IMEDiag shared] reportSync:@"host_manual" role:@"host" extra:nil];
+    [self refresh];
+    if ([res[@"code"] respondsToSelector:@selector(intValue)] && [res[@"code"] intValue] == 0) {
+        [self toast:[NSString stringWithFormat:@"上报成功：%@", res[@"data"][@"id"] ?: @"已记录"]];
+    } else {
+        [self toast:[NSString stringWithFormat:@"上报返回：%@", res[@"error"] ?: [res description]]];
+    }
+}
+
+- (void)copyDiagnostics {
+    NSDictionary *snap = [[IMEDiag shared] snapshotForRole:@"host"];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:NSJSONWritingPrettyPrinted error:nil];
+    if (!data) { [self toast:@"诊断数据生成失败"]; return; }
+    [UIPasteboard generalPasteboard].string = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    [self toast:@"完整诊断 JSON 已复制"];
 }
 
 - (void)openSettings {
