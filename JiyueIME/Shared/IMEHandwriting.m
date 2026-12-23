@@ -288,7 +288,7 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         newSlot = NO;
     }
     if (newSlot) {
-        if (self.slots.count >= 4) [self.slots removeFirstObject];
+        if (self.slots.count >= 4) [self.slots removeObjectAtIndex:0];
         [self.slots addObject:[NSMutableArray array]];
     }
     [self.currentStroke removeAllObjects];
