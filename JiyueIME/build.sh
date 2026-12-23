@@ -74,7 +74,7 @@ EXT_BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
 case "$EXT_BID" in "$HOST_BID".*) ;; *) echo "扩展 BundleID 未以宿主 BundleID 开头，iOS 将拒绝加载键盘"; exit 1;; esac
 lipo -info "$APP/JiyueIME" | grep -q 'arm64' || { echo "宿主缺少 arm64"; exit 1; }
 lipo -info "$EXT/JiyueKeyboard" | grep -q 'arm64' || { echo "扩展缺少 arm64"; exit 1; }
-echo "校验通过：宿主与键盘扩展同属 $HOST_BID，arm64，无残留签名"
+echo "校验通过：宿主与键盘扩展同属 ${HOST_BID}，arm64，无残留签名"
 
 cd "$BUILD"
 zip -qry JiyueIME.ipa Payload
