@@ -108,11 +108,13 @@ async function load(){
  const box=document.getElementById('list');
  if(!j.data||!j.data.length){box.textContent='暂无上报';return;}
  box.innerHTML=j.data.map(x=>{
-   const p=x.payload||{},s=p.signature||{},e=p.appex_signature||{};
+   const p=x.payload||{},hs=p.host_signature||{},as=p.appex_signature||{};
+   const hb=hs.binary||{},ab=as.binary||{},hp=hs.provision||{};
+   const yn=v=>v?'是':'否';
    return '<div class="card"><div class="t">'+x.server_time+' · '+esc(p.role||'?')+' · '+esc(p.event||'?')+'</div>'+
    '<div class="m">ID '+esc(x.id)+' · IP '+esc(x.ip)+' · '+esc(p.device||'')+' iOS '+esc(p.os_version||'')+
-   ' · 宿主 '+esc(p.bundle_id||'')+' · Team '+(s.team_identifier||'未签名')+
-   ' · 扩展Team '+(e.team_identifier||'未签名')+'</div>'+
+   ' · 宿主 '+esc(p.bundle_id||'')+' · Team '+esc((hp.team_identifier||[]).join(',')||'未取到')+
+   ' · 宿主已签 '+yn(hb.has_lc_code_signature)+' · 扩展已签 '+yn(ab.has_lc_code_signature)+'</div>'+
    '<pre>'+esc(JSON.stringify(p,null,2))+'</pre></div>';
  }).join('');
 }
