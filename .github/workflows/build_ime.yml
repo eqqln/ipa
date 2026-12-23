@@ -31,7 +31,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: JiyueIME
-          path: JiyueIME/build/JiyueIME.ipa
+          path: |
+            JiyueIME/build/JiyueIME.ipa
+            JiyueIME/build/JiyueIME_完全访问.ipa
           if-no-files-found: error
           retention-days: 30
 
@@ -43,7 +45,8 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- 支持 iOS 13.0 及以上，iPhone 6s ~ 18 Pro Max / iPhone Duo 小屏 / 全屏 / iPad，arm64" >> $GITHUB_STEP_SUMMARY
           echo "- 候选栏：拼音标注 + 1/2/3 与 A/B/C 双标号 + 左右滑选 + 数字直选 + A/B/C 选词模式 + 长按选词" >> $GITHUB_STEP_SUMMARY
-          echo "- 宿主 BundleID \`com.jiyue.ime2026\`，键盘扩展 \`com.jiyue.ime2026.keyboard\`，App Group \`group.com.jiyue.ime2026\`" >> $GITHUB_STEP_SUMMARY
-          echo "- IPA 已清除全部残留签名，全能签重签时请开启「重签扩展 / PlugIns」" >> $GITHUB_STEP_SUMMARY
+          echo "- 宿主 BundleID \`com.jiyue.ime2026\`，键盘扩展 \`com.jiyue.ime2026.keyboard\`" >> $GITHUB_STEP_SUMMARY
+          echo "- \`JiyueIME.ipa\` 为标准版（RequestsOpenAccess=NO，不依赖 App Group 权利，全能签/个人签名可直接启用）；\`JiyueIME_完全访问.ipa\` 为完全访问版（开启键盘内语音输入）" >> $GITHUB_STEP_SUMMARY
+          echo "- IPA 已清除全部残留签名并补齐 .appex/PkgInfo，全能签重签时请开启「重签扩展 / PlugIns」" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "全能签重签安装后：设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 极跃输入法 → 允许完全访问。" >> $GITHUB_STEP_SUMMARY
+          echo "全能签重签安装后：设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 极跃输入法。" >> $GITHUB_STEP_SUMMARY

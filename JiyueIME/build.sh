@@ -45,14 +45,19 @@ if [ ! -d "$APP/PlugIns/JiyueKeyboard.appex" ]; then
   cp -R "$APPEX" "$APP/PlugIns/"
 fi
 
+APP_PLIST="$APP/Info.plist"
+EXT="$APP/PlugIns/JiyueKeyboard.appex"
+EXT_PLIST="$EXT/Info.plist"
+
+# 补齐 Xcode 标准 PkgInfo，部分签名工具与系统 Bundle 校验依赖此文件
+printf 'APPL????' > "$APP/PkgInfo"
+printf 'XPC????' > "$EXT/PkgInfo"
+
 # 清掉所有 _CodeSignature，交给全能签统一深度重签，避免嵌套签名不一致导致键盘不显示
 find "$APP" -name '_CodeSignature' -type d -prune -exec rm -rf {} +
 find "$APP" -name 'CodeResources' -type f -delete
 
 echo "===== [4/5] 校验宿主与键盘扩展 ====="
-APP_PLIST="$APP/Info.plist"
-EXT="$APP/PlugIns/JiyueKeyboard.appex"
-EXT_PLIST="$EXT/Info.plist"
 test -f "$EXT/JiyueKeyboard" || { echo "键盘扩展可执行文件缺失"; exit 1; }
 test -f "$APP/JiyueIME" || { echo "宿主可执行文件缺失"; exit 1; }
 
@@ -80,9 +85,19 @@ lipo -info "$APP/JiyueIME" | grep -q 'arm64' || { echo "宿主缺少 arm64"; exi
 lipo -info "$EXT/JiyueKeyboard" | grep -q 'arm64' || { echo "扩展缺少 arm64"; exit 1; }
 echo "校验通过：宿主与键盘扩展同属 ${HOST_BID}，arm64，无残留签名"
 
+OPEN_ACCESS="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess' "$EXT_PLIST")"
+test "$OPEN_ACCESS" = "false" || { echo "标准版 RequestsOpenAccess 必须为 false"; exit 1; }
+
 cd "$BUILD"
 zip -qry JiyueIME.ipa Payload
 
+# 同源编译产出「完全访问版」：供证书/描述文件支持 App Group 的设备开启键盘内语音输入
+/usr/libexec/PlistBuddy -c 'Set :NSExtension:NSExtensionAttributes:RequestsOpenAccess true' "$EXT_PLIST"
+/usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string 极跃输入法需要麦克风权限，用于在键盘内直接语音输入' "$EXT_PLIST"
+/usr/libexec/PlistBuddy -c 'Add :NSSpeechRecognitionUsageDescription string 极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用' "$EXT_PLIST"
+zip -qry JiyueIME_完全访问.ipa Payload
+
 echo "===== [5/5] 完成 ====="
-ls -lh "$BUILD/JiyueIME.ipa"
+ls -lh "$BUILD/JiyueIME.ipa" "$BUILD/JiyueIME_完全访问.ipa"
 echo "产物: $BUILD/JiyueIME.ipa"
+echo "产物: $BUILD/JiyueIME_完全访问.ipa"
