@@ -105,6 +105,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
+    /* 键盘扩展高度必须让位于系统临时约束，用 999 而不是 required，否则被系统撑满不留白 */
+    self.heightConstraint.priority = (UILayoutPriority)999;
     self.heightConstraint.active = YES;
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -152,6 +154,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:H];
+    self.heightConstraint.priority = (UILayoutPriority)999;
     self.heightConstraint.active = YES;
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
@@ -227,7 +230,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     @try {
         CGFloat W = self.view.bounds.size.width;
         if (W <= 0) W = 320.0;
-        CGFloat bottom = self.view.safeAreaInsets.bottom;
         BOOL landscape = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ||
                          (self.view.bounds.size.width > self.view.bounds.size.height);
         BOOL compact = W < 370.0;
@@ -254,12 +256,15 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
                       : (compact ? (landscape ? 196.0 : 266.0)
                                  : (wide ? (landscape ? 214.0 : 320.0)
                                          : (landscape ? 204.0 : kBaseKeyboardHeight)));
-        CGFloat targetH = baseH + bottom;
+        CGFloat targetH = baseH;
         if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
             self.heightConstraint.constant = targetH;
             [self.view setNeedsLayout];
         }
+        /* 系统若仍给了更大的高度（如全屏键盘容器），让键区把富余高度吃掉，避免下方大片留白 */
         CGFloat H = baseH;
+        CGFloat actualH = self.view.bounds.size.height;
+        if (actualH > H + 8.0) H = actualH;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
         CGFloat y3 = y2 + 1.0;
@@ -457,7 +462,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
-            hint.text = [NSString stringWithFormat:@"v1.6.0 已启动 · 选过的词下次排最前 · %@", sk.name];
+            hint.text = [NSString stringWithFormat:@"v1.6.4 已启动 · 选过的词下次排最前 · %@", sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
