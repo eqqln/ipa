@@ -15,10 +15,10 @@
         list = @[
           @{ @"key": @"applock",
              @"name": @"应用密码锁",
-             @"desc": @"启动弹密码框，输对才进；错 5 次锁 30 秒",
+             @"desc": @"首次进入强制设密码，全屏不透明遮罩锁死整个界面，输对才露出软件内容；右上角可改密码",
              @"file": @"AppLock.dylib",
              @"config": @"AppLockConfig.json",
-             @"defaultJson": @{ @"password": @"1234",
+             @"defaultJson": @{ @"enable": @YES,
                                 @"password_sha256": @"",
                                 @"prompt": @"请输入密码查看内容",
                                 @"max_fail": @5,
@@ -51,7 +51,7 @@
 
           @{ @"key": @"brandkit",
              @"name": @"品牌信息替换",
-             @"desc": @"运行时替换域名、品牌名、App 显示名",
+             @"desc": @"运行时把旧域名 / 旧品牌名 / App 显示名替换成你的品牌；用顶部「🏷 品牌信息替换设置」填写后勾选即生效",
              @"file": @"BrandKit.dylib",
              @"config": @"BrandKitConfig.json",
              @"defaultJson": @{ @"enable": @YES,
