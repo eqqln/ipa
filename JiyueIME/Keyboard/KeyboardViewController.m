@@ -1,4 +1,5 @@
 #import "KeyboardViewController.h"
+#import <objc/runtime.h>
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
@@ -931,8 +932,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     // 数字直选候选（九键的数字用于拼音输入，改由长按数字选词）
     if (self.candidates.count > 0 && self.mode != IMEKeyboardModeChinese9 &&
-        t.length == 1 && t.characterAtIndex(0) >= '1' && t.characterAtIndex(0) <= '9') {
-        NSInteger idx = (NSInteger)(t.characterAtIndex(0) - '1');
+        t.length == 1 && [t characterAtIndex:0] >= '1' && [t characterAtIndex:0] <= '9') {
+        NSInteger idx = (NSInteger)([t characterAtIndex:0] - '1');
         if (idx < (NSInteger)self.candidates.count) {
             [self tapCandidateAtIndex:idx];
             return;
@@ -953,8 +954,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
 
-    if (t.length == 1 && ((t.characterAtIndex(0) >= 'a' && t.characterAtIndex(0) <= 'z') ||
-                          (t.characterAtIndex(0) >= 'A' && t.characterAtIndex(0) <= 'Z'))) {
+    if (t.length == 1 && (([t characterAtIndex:0] >= 'a' && [t characterAtIndex:0] <= 'z') ||
+                          ([t characterAtIndex:0] >= 'A' && [t characterAtIndex:0] <= 'Z'))) {
         [self typeLetter:t.lowercaseString];
         return;
     }
