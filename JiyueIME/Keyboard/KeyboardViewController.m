@@ -63,6 +63,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) IMEKeyboardMode lastChineseMode;
 @property (nonatomic, assign) BOOL layingOut;
 @property (nonatomic, assign) BOOL viewWillAppearCalled;
+@property (nonatomic, assign) NSInteger heightNudgeCount;
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @end
 
@@ -106,10 +107,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.abcSelectMode = NO;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
-    /* 高度约束先只创建不激活：iOS 17+ 在 viewDidLoad 里激活会被系统宿主约束顶掉，
-     * 必须等 viewWillAppear 之后在 updateViewConstraints 里再激活（DTS 推荐写法，priority = required-1） */
-    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
-    self.heightConstraint.priority = (UILayoutPriority)999;
+    /* 高度约束不在 viewDidLoad 建：iOS 26 的键盘容器可能把 inputView 与 view 分开，
+     * 统一到 viewWillAppear 之后在 updateViewConstraints 里按 inputView（没有则 view）创建并激活 */
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -155,12 +154,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
-    if (!self.heightConstraint) {
-        self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:H];
-        self.heightConstraint.priority = (UILayoutPriority)999;
-    }
-    self.heightConstraint.constant = H;
-    if (self.viewWillAppearCalled && !self.heightConstraint.active) self.heightConstraint.active = YES;
+    if (self.heightConstraint) self.heightConstraint.constant = H;
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
     lab.text = @"极跃输入法 · 安全模式";
@@ -201,6 +195,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self layoutAll];
+    [self nudgeHeightToDesired];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -251,9 +246,32 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self.view setNeedsUpdateConstraints];
 }
 
+/* iOS 26 键盘容器里真正被系统测量的是 inputView；它与 self.view 可能不是同一个对象 */
+- (UIView *)heightAnchorTarget {
+    UIView *iv = self.inputView;
+    if (iv) return iv;
+    return self.view;
+}
+
+- (void)installHeightConstraintIfNeeded {
+    UIView *target = [self heightAnchorTarget];
+    if (self.heightConstraint && self.heightConstraint.firstItem == target) return;
+    if (self.heightConstraint) self.heightConstraint.active = NO;
+    self.heightConstraint = [target.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
+    self.heightConstraint.priority = (UILayoutPriority)999;
+    self.heightConstraint.active = YES;
+    /* 让 self.view 始终铺满 inputView（若二者不同） */
+    if (target != self.view) {
+        self.view.frame = target.bounds;
+        self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+}
+
 - (void)updateViewConstraints {
     [super updateViewConstraints];
-    if (!self.viewWillAppearCalled || !self.heightConstraint) return;
+    if (!self.viewWillAppearCalled) return;
+    [self installHeightConstraintIfNeeded];
+    if (!self.heightConstraint) return;
     CGFloat desired = [self desiredKeyboardHeight];
     if (fabs(self.heightConstraint.constant - desired) > 0.5) {
         self.heightConstraint.constant = desired;
@@ -261,6 +279,30 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (!self.heightConstraint.active) {
         self.heightConstraint.active = YES;
     }
+}
+
+/* 系统首帧会先给 target+228pt 的大高度，绘制完成后需要再推一次让系统缩回目标高度 */
+- (void)nudgeHeightToDesired {
+    if (!self.viewWillAppearCalled) return;
+    if (!self.heightConstraint || self.heightNudgeCount >= 4) return;
+    CGFloat desired = [self desiredKeyboardHeight];
+    CGFloat actual = self.view.bounds.size.height;
+    if (actual <= desired + 4.0) return;
+    self.heightNudgeCount++;
+    self.heightConstraint.constant = desired + 0.5;
+    [self.view setNeedsLayout];
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!weak.heightConstraint) return;
+        weak.heightConstraint.constant = [weak desiredKeyboardHeight];
+        [weak.view setNeedsLayout];
+        [weak.view layoutIfNeeded];
+    });
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self nudgeHeightToDesired];
 }
 
 - (void)layoutAll {
@@ -298,18 +340,21 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             [self.view setNeedsLayout];
         }
         CGFloat H = baseH;
+        /* 容器被系统临时撑高时，把内容贴到底部（键盘不该飘在上方），高度本身由 nudgeHeightToDesired 收缩 */
+        CGFloat actualH = self.view.bounds.size.height;
+        CGFloat oy = (actualH > H + 4.0) ? (actualH - H) : 0.0;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
         CGFloat y3 = y2 + 1.0;
         CGFloat y4 = y3 + self.modeBarHeight;
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
-        self.topScroll.frame = CGRectMake(self.sidePad, 0, innerW, self.topBarHeight);
-        self.candidateScroll.frame = CGRectMake(self.sidePad, y1, innerW, self.candidateHeight);
-        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, y2, innerW, 1.0);
-        self.modeBar.frame = CGRectMake(self.sidePad, y3, innerW, self.modeBarHeight);
-        self.keysContainer.frame = CGRectMake(self.sidePad, ky, innerW, MAX(96.0, H - ky));
-        self.skinStrip.frame = CGRectMake(self.sidePad, y4, innerW, kSkinStripHeight);
+        self.topScroll.frame = CGRectMake(self.sidePad, oy, innerW, self.topBarHeight);
+        self.candidateScroll.frame = CGRectMake(self.sidePad, oy + y1, innerW, self.candidateHeight);
+        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, oy + y2, innerW, 1.0);
+        self.modeBar.frame = CGRectMake(self.sidePad, oy + y3, innerW, self.modeBarHeight);
+        self.keysContainer.frame = CGRectMake(self.sidePad, oy + ky, innerW, MAX(96.0, H - ky));
+        self.skinStrip.frame = CGRectMake(self.sidePad, oy + y4, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
 
         CGSize nowSize = self.view.bounds.size;
