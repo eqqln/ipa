@@ -80,10 +80,10 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
         [bar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [bar.heightAnchor constraintEqualToConstant:top + 50],
 
+        /* 用安全区约束代替写死的状态栏高度：刘海屏 / 灵动岛 / 横屏都自动贴合 */
+        [back.topAnchor constraintEqualToAnchor:bar.safeAreaLayoutGuide.topAnchor constant:5],
         [back.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:8],
-        [back.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-8],
         [back.widthAnchor constraintGreaterThanOrEqualToConstant:64],
         [back.heightAnchor constraintEqualToConstant:40],
 
@@ -100,6 +100,8 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
         [more.centerYAnchor constraintEqualToAnchor:back.centerYAnchor],
         [more.widthAnchor constraintEqualToConstant:36],
         [more.heightAnchor constraintEqualToConstant:40],
+
+        [bar.bottomAnchor constraintEqualToAnchor:back.bottomAnchor constant:6],
     ]];
 }
 
@@ -110,6 +112,37 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     // 共享 cookie：保证 WKWebView 与系统/其他 App 之间登录态一致
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    // 强制走移动端视口：让站点的 mobile.css（底部导航 + 单列卡片）生效，不再按桌面宽度排版横向溢出
+    if (@available(iOS 13.0, *)) {
+        cfg.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;
+    }
+    // 注入自适应脚本：补 viewport、锁死横向滚动、内容比屏幕宽时整体等比缩到屏幕宽度（iframe 同样生效）
+    NSString *fitJS =
+    @"(function(){"
+    @"function fit(){"
+    @"try{"
+    @"var h=document.head||document.documentElement;"
+    @"var m=document.querySelector('meta[name=viewport]');"
+    @"if(!m){m=document.createElement('meta');m.name='viewport';h.appendChild(m);}"
+    @"m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover');"
+    @"var d=document.documentElement;"
+    @"var st=document.getElementById('__mfit');"
+    @"if(!st){st=document.createElement('style');st.id='__mfit';h.appendChild(st);}"
+    @"st.textContent='html,body{max-width:100%!important;overflow-x:hidden!important}'"
+    @"+'img,video,iframe,canvas,table,pre{max-width:100%!important}'"
+    @"+'.embed-wrap,.embed-frame{width:100%!important;max-width:100%!important}';"
+    @"var vw=window.innerWidth||d.clientWidth||375;"
+    @"var sw=Math.max(d.scrollWidth,d.offsetWidth,document.body?document.body.scrollWidth:0);"
+    @"if(sw>vw+6){d.style.zoom=(vw/sw);}else{d.style.zoom='';}"
+    @"}catch(e){}}"
+    @"window.addEventListener('load',fit);window.addEventListener('resize',fit);"
+    @"window.addEventListener('orientationchange',function(){setTimeout(fit,200)});"
+    @"setTimeout(fit,150);setTimeout(fit,600);setTimeout(fit,1500);"
+    @"document.addEventListener('DOMContentLoaded',fit);"
+    @"})();";
+    [cfg.userContentController addUserScript:[[WKUserScript alloc] initWithSource:fitJS
+                                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                              forMainFrameOnly:NO]];
 
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     web.translatesAutoresizingMaskIntoConstraints = NO;
