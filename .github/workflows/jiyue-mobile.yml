@@ -3,6 +3,9 @@ name: 极跃棋牌移动端编译（APK + 未签名 IPA）
 on:
   push:
     branches: [main, master]
+    paths:
+      - 'doudizhu/**'
+      - '.github/workflows/jiyue-mobile.yml'
   workflow_dispatch:
 
 permissions:
