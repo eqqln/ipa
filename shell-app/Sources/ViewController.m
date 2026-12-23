@@ -9,11 +9,16 @@
 #import "ConfigEditor.h"
 #import "SignService.h"
 #import "Config.h"
+#import "MemberAPI.h"
+#import "AccountViewController.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface ViewController () <UITextFieldDelegate, UIDocumentPickerDelegate, UIPickerViewDataSource, UIPickerViewDelegate>
 
 @property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UILabel *memberLabel;
+@property (nonatomic, strong) UIButton *accountBtn;
+@property (nonatomic, strong) UIButton *brandBtn;
 @property (nonatomic, strong) UITextField *serverField;
 @property (nonatomic, strong) UITextField *userField;
 @property (nonatomic, strong) UITextField *passField;
@@ -56,6 +61,96 @@
     [self buildUI];
     [self loadSaved];
     [self refreshPluginUI];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshMemberUI)
+                                                 name:kMemberDidChangeNotification object:nil];
+    [self refreshMemberUI];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshMemberUI];
+    if ([MemberAPI shared].token.length) {
+        __weak typeof(self) ws = self;
+        [[MemberAPI shared] refreshProfile:^(BOOL ok, NSString *msg) { [ws refreshMemberUI]; }];
+    }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+#pragma mark - 会员账号
+
+- (NSString *)currentServer {
+    NSString *s = [self.serverField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return s.length ? s : @"https://ipa.shengka.net";
+}
+
+- (void)refreshMemberUI {
+    MemberProfile *p = [MemberAPI shared].profile;
+    if (p.loggedIn) {
+        self.memberLabel.text = [NSString stringWithFormat:@"会员账号：%@ · %@ · 到期 %@",
+                                 p.username ?: @"", p.levelName ?: @"免费版", p.expireText ?: @"—"];
+        [self.accountBtn setTitle:@"👤 会员中心：查看套餐 / 切换账号 / 退出" forState:UIControlStateNormal];
+    } else {
+        self.memberLabel.text = @"会员账号：未登录（点下方按钮免费注册 / 登录）";
+        [self.accountBtn setTitle:@"👤 会员登录 / 免费注册 / 查看套餐" forState:UIControlStateNormal];
+    }
+    [self refreshPluginUI];
+}
+
+- (void)openAccount {
+    [self.view endEditing:YES];
+    [MemberAPI shared].server = [self currentServer];
+    AccountViewController *vc = [[AccountViewController alloc] init];
+    vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (BOOL)pluginAllowed:(NSString *)key {
+    return [[MemberAPI shared] isPluginAllowed:key];
+}
+
+#pragma mark - BrandKit 品牌信息替换设置（可视化，不再藏在长按 JSON 里）
+
+- (void)editBrandKit {
+    NSDictionary *p = [PluginCatalog pluginForKey:@"brandkit"];
+    NSMutableDictionary *cur = [[self configForPlugin:p] mutableCopy] ?: [NSMutableDictionary dictionary];
+    __weak typeof(self) ws = self;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🏷 品牌信息替换（BrandKit）"
+                                                                message:@"把目标 App 里的旧域名/旧品牌名，在运行时无条件替换成你的新品牌；留空的字段不生效。改完记得在插件区勾选「品牌信息替换」。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *fields = @[@"old_domain", @"new_domain", @"old_brand", @"new_brand", @"display_name"];
+    NSArray *phs = @[@"旧域名 old_domain，如 old.com", @"新域名 new_domain，如 new.com",
+                     @"旧品牌名 old_brand，如 旧名字", @"新品牌名 new_brand，如 新名字",
+                     @"App 显示名称 display_name（选填）"];
+    for (NSInteger i = 0; i < fields.count; i++) {
+        NSString *k = fields[i];
+        [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = phs[i];
+            tf.text = [cur[k] isKindOfClass:[NSString class]] ? cur[k] : @"";
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+            tf.font = [UIFont systemFontOfSize:13];
+        }];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
+        cfg[@"enable"] = @YES;
+        for (NSInteger i = 0; i < fields.count; i++) {
+            UITextField *tf = ac.textFields[i];
+            cfg[fields[i]] = tf.text ?: @"";
+        }
+        ws.pluginCfg[@"brandkit"] = cfg;
+        [ws savePluginCfg];
+        ws.pluginOn[@"brandkit"] = @YES;
+        [ws savePluginState];
+        [ws refreshPluginUI];
+        [ws log:[NSString stringWithFormat:@"🏷 品牌替换已保存：%@ → %@ ｜ %@ → %@ ｜ 显示名 %@",
+                 cfg[@"old_brand"], cfg[@"new_brand"], cfg[@"old_domain"], cfg[@"new_domain"], cfg[@"display_name"]]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - 界面构建
@@ -82,6 +177,22 @@
     tip.numberOfLines = 0;
     [self.scroll addSubview:tip];
     y += 50;
+
+    // 会员账号区（注册 / 登录 / 套餐）
+    self.memberLabel = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, W - 2 * pad, 22)];
+    self.memberLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.memberLabel.textColor = [UIColor colorWithRed:0.15 green:0.25 blue:0.45 alpha:1];
+    self.memberLabel.text = @"会员账号：未登录（点下方按钮免费注册 / 登录）";
+    [self.scroll addSubview:self.memberLabel];
+    y += 28;
+
+    self.accountBtn = [self makeButtonTitle:@"👤 会员登录 / 免费注册 / 查看套餐" y:&y W:W pad:pad color:[UIColor colorWithRed:0.20 green:0.30 blue:0.55 alpha:1]];
+    [self.accountBtn addTarget:self action:@selector(openAccount) forControlEvents:UIControlEventTouchUpInside];
+
+    self.brandBtn = [self makeButtonTitle:@"🏷 品牌信息替换设置（BrandKit：域名 / 品牌 / 显示名）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.35 green:0.30 blue:0.60 alpha:1]];
+    self.brandBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    self.brandBtn.titleLabel.minimumScaleFactor = 0.75;
+    [self.brandBtn addTarget:self action:@selector(editBrandKit) forControlEvents:UIControlEventTouchUpInside];
 
     // 服务器配置区
     self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 https://ipa.shengka.net"];
@@ -228,8 +339,10 @@
         UIButton *b = self.pluginButtons[i];
         NSString *mark = sel ? @"☑" : @"☐";
         BOOL custom = [self.pluginCfg[p[@"key"]] isKindOfClass:[NSDictionary class]];
+        BOOL allowed = [self pluginAllowed:p[@"key"]];
         NSString *desc = p[@"desc"];
         if (custom) desc = [desc stringByAppendingString:@"  · 已自定义"];
+        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 需更高套餐"];
         NSString *t = [NSString stringWithFormat:@"%@ %@\n    %@", mark, p[@"name"], desc];
         [b setTitle:t forState:UIControlStateNormal];
         [b setTitleColor:(sel ? [UIColor colorWithRed:0.08 green:0.32 blue:0.72 alpha:1]
@@ -250,6 +363,11 @@
     if (i < 0 || i >= (NSInteger)all.count) return;
     NSString *k = all[i][@"key"];
     BOOL now = ![self.pluginOn[k] boolValue];
+    if (now && ![self pluginAllowed:k]) {
+        [self log:[NSString stringWithFormat:@"🔒 「%@」需要更高套餐：点上方「👤 会员登录 / 免费注册」，在 ipa.shengka.net 会员空间升级套餐后重新登录即可解锁",
+                   all[i][@"name"]]];
+        return;
+    }
     self.pluginOn[k] = @(now);
     [self savePluginState];
     [self refreshPluginUI];
@@ -445,7 +563,12 @@
                 weak.apps = apps;
                 [weak.appPicker reloadAllComponents];
                 [weak log:[NSString stringWithFormat:@"✅ 获取到 %lu 个应用，请在选择器中选择", (unsigned long)apps.count]];
-                [weak pickAppAtIndex:0];
+                NSInteger pick = 0;
+                for (NSInteger i = 0; i < (NSInteger)apps.count; i++) {
+                    NSString *nm = [NSString stringWithFormat:@"%@", apps[i][@"name"] ?: @""];
+                    if ([nm isEqualToString:@"ipa"]) { pick = i; break; }
+                }
+                [weak pickAppAtIndex:pick];
             });
         }];
     }];
@@ -487,6 +610,10 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 #pragma mark - 添加授权码（一键）
 - (void)addAuthOnly {
     if (!self.ipaPath) { [self log:@"⚠️ 请先选择要添加授权的 IPA（③ 区）"]; return; }
+    if (![MemberAPI shared].profile.loggedIn) {
+        [self log:@"🔒 请先点「👤 会员登录 / 免费注册」登录会员账号（免费版即可使用授权码注入）"];
+        return;
+    }
     NSString *key = self.pickedAppKey.length ? self.pickedAppKey : (self.customKeyField.text ?: @"");
     NSString *sec = self.pickedAppSecret.length ? self.pickedAppSecret : (self.customSecretField.text ?: @"");
     NSString *srv = self.serverField.text ?: @"";
@@ -510,10 +637,22 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 - (void)injectIPA {
     if (!self.ipaPath) { [self log:@"⚠️ 请先选择 IPA 文件"]; return; }
 
+    MemberAPI *ma = [MemberAPI shared];
+    ma.server = [self currentServer];
+    if (!ma.profile.loggedIn) {
+        [self log:@"🔒 请先点「👤 会员登录 / 免费注册」登录会员账号：免费版即可注入基础插件，VIP / SVIP 解锁全部插件"];
+        return;
+    }
+
     NSArray *all = [PluginCatalog plugins];
     NSMutableArray *sel = [NSMutableArray array];
     for (NSDictionary *p in all) {
         if (![self.pluginOn[p[@"key"]] boolValue]) continue;
+        if (![self pluginAllowed:p[@"key"]]) {
+            [self log:[NSString stringWithFormat:@"🔒 当前套餐（%@）不含插件「%@」，请在会员空间升级套餐后重新登录",
+                       ma.profile.levelName ?: @"免费版", p[@"name"]]];
+            return;
+        }
         NSMutableDictionary *m = [p mutableCopy];
         m[@"json"] = [self configForPlugin:p];
         [sel addObject:m];
