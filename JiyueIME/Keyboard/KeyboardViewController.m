@@ -60,7 +60,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL skinPickerOpen;
 @property (nonatomic, assign) NSInteger selectedCandidateIndex;
 @property (nonatomic, assign) BOOL abcSelectMode;
+@property (nonatomic, assign) IMEKeyboardMode lastChineseMode;
 @property (nonatomic, assign) BOOL layingOut;
+@property (nonatomic, assign) BOOL viewWillAppearCalled;
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @end
 
@@ -104,10 +106,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.abcSelectMode = NO;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
+    /* 高度约束先只创建不激活：iOS 17+ 在 viewDidLoad 里激活会被系统宿主约束顶掉，
+     * 必须等 viewWillAppear 之后在 updateViewConstraints 里再激活（DTS 推荐写法，priority = required-1） */
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
-    /* 键盘扩展高度必须让位于系统临时约束，用 999 而不是 required，否则被系统撑满不留白 */
     self.heightConstraint.priority = (UILayoutPriority)999;
-    self.heightConstraint.active = YES;
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -153,9 +155,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
-    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:H];
-    self.heightConstraint.priority = (UILayoutPriority)999;
-    self.heightConstraint.active = YES;
+    if (!self.heightConstraint) {
+        self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:H];
+        self.heightConstraint.priority = (UILayoutPriority)999;
+    }
+    self.heightConstraint.constant = H;
+    if (self.viewWillAppearCalled && !self.heightConstraint.active) self.heightConstraint.active = YES;
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
     lab.text = @"极跃输入法 · 安全模式";
@@ -224,6 +229,40 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
+#pragma mark - 键盘高度协商
+
+- (CGFloat)desiredKeyboardHeight {
+    CGFloat W = self.view.bounds.size.width;
+    if (W <= 0) W = 320.0;
+    BOOL landscape = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ||
+                     (self.view.bounds.size.width > self.view.bounds.size.height);
+    BOOL compact = W < 370.0;
+    BOOL wide = W > 430.0;
+    BOOL tablet = W >= 600.0;
+    if (tablet) return landscape ? 250.0 : 330.0;
+    if (compact) return landscape ? 196.0 : 266.0;
+    if (wide) return landscape ? 214.0 : 320.0;
+    return landscape ? 204.0 : kBaseKeyboardHeight;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.viewWillAppearCalled = YES;
+    [self.view setNeedsUpdateConstraints];
+}
+
+- (void)updateViewConstraints {
+    [super updateViewConstraints];
+    if (!self.viewWillAppearCalled || !self.heightConstraint) return;
+    CGFloat desired = [self desiredKeyboardHeight];
+    if (fabs(self.heightConstraint.constant - desired) > 0.5) {
+        self.heightConstraint.constant = desired;
+    }
+    if (!self.heightConstraint.active) {
+        self.heightConstraint.active = YES;
+    }
+}
+
 - (void)layoutAll {
     if (self.layingOut || !self.topScroll) return;
     self.layingOut = YES;
@@ -252,19 +291,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        CGFloat baseH = tablet ? (landscape ? 250.0 : 330.0)
-                      : (compact ? (landscape ? 196.0 : 266.0)
-                                 : (wide ? (landscape ? 214.0 : 320.0)
-                                         : (landscape ? 204.0 : kBaseKeyboardHeight)));
+        CGFloat baseH = [self desiredKeyboardHeight];
         CGFloat targetH = baseH;
-        if (fabs(self.heightConstraint.constant - targetH) > 0.5) {
+        if (self.heightConstraint.active && fabs(self.heightConstraint.constant - targetH) > 0.5) {
             self.heightConstraint.constant = targetH;
             [self.view setNeedsLayout];
         }
-        /* 系统若仍给了更大的高度（如全屏键盘容器），让键区把富余高度吃掉，避免下方大片留白 */
         CGFloat H = baseH;
-        CGFloat actualH = self.view.bounds.size.height;
-        if (actualH > H + 8.0) H = actualH;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
         CGFloat y3 = y2 + 1.0;
@@ -334,6 +367,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)setMode:(IMEKeyboardMode)mode {
     if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
         [self cancelVoice];
+    }
+    if (mode == IMEKeyboardModeChinese9 || mode == IMEKeyboardModeChinese26) {
+        self.lastChineseMode = mode;
     }
     _mode = mode;
     self.shiftOn = NO;
@@ -462,7 +498,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
-            hint.text = [NSString stringWithFormat:@"v1.6.4 已启动 · 选过的词下次排最前 · %@", sk.name];
+            hint.text = (self.mode == IMEKeyboardModeEnglish26)
+                ? [NSString stringWithFormat:@"英文输入 · 点「大写」切大小写 · 点「中/英」回中文 · %@", sk.name]
+                : [NSString stringWithFormat:@"v1.6.5 已启动 · 选过的词下次排最前 · %@", sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
@@ -877,10 +915,17 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
 
-    [self drawRow:@[@"q", @"w", @"e", @"r", @"t", @"y", @"u", @"i", @"o", @"p"] y:topGap rowH:rowH indent:0 specials:nil];
-    [self drawRow:@[@"a", @"s", @"d", @"f", @"g", @"h", @"j", @"k", @"l"] y:topGap + rowH + gap rowH:rowH indent:0.5 specials:nil];
-    [self drawRow:@[self.abcSelectMode ? @"选词" : @"大写", @"z", @"x", @"c", @"v", @"b", @"n", @"m", @"删除"]
-                y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(0), @(8)]];
+    if (self.mode == IMEKeyboardModeEnglish26) {
+        [self drawRow:@[@"Q", @"W", @"E", @"R", @"T", @"Y", @"U", @"I", @"O", @"P"] y:topGap rowH:rowH indent:0 specials:nil];
+        [self drawRow:@[@"A", @"S", @"D", @"F", @"G", @"H", @"J", @"K", @"L"] y:topGap + rowH + gap rowH:rowH indent:0.5 specials:nil];
+        [self drawRow:@[self.shiftOn ? @"小写" : @"大写", @"Z", @"X", @"C", @"V", @"B", @"N", @"M", @"删除"]
+                    y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(0), @(8)]];
+    } else {
+        [self drawRow:@[@"q", @"w", @"e", @"r", @"t", @"y", @"u", @"i", @"o", @"p"] y:topGap rowH:rowH indent:0 specials:nil];
+        [self drawRow:@[@"a", @"s", @"d", @"f", @"g", @"h", @"j", @"k", @"l"] y:topGap + rowH + gap rowH:rowH indent:0.5 specials:nil];
+        [self drawRow:@[self.abcSelectMode ? @"选词" : @"大写", @"z", @"x", @"c", @"v", @"b", @"n", @"m", @"删除"]
+                    y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(0), @(8)]];
+    }
     [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
 }
 
@@ -906,8 +951,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)drawBottomRowY:(CGFloat)y rowH:(CGFloat)rowH handwriting:(BOOL)handwriting {
     CGFloat W = self.keysContainer.bounds.size.width;
     CGFloat gap = self.keyGap, side = self.keySide;
-    CGFloat avail = W - 2 * side - 4 * gap;
-    CGFloat unit = avail / 9.0;
+    CGFloat avail = W - 2 * side - 5 * gap;
+    CGFloat unit = avail / 9.7;
     CGFloat x = side;
     self.nextKeyboardButton = [self makeKey:@"切换" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
     [self.nextKeyboardButton removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
@@ -925,13 +970,15 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
 
-    [self makeKey:@"123" frame:CGRectMake(x, y, unit * 1.1, rowH) special:YES tag:2002];
-    x += unit * 1.1 + gap;
-    [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 3.4, rowH) special:NO tag:2004];
-    x += unit * 3.4 + gap;
+    [self makeKey:@"123" frame:CGRectMake(x, y, unit * 1.05, rowH) special:YES tag:2002];
+    x += unit * 1.05 + gap;
+    [self makeKey:@"中/英" frame:CGRectMake(x, y, unit * 1.2, rowH) special:YES tag:2007];
+    x += unit * 1.2 + gap;
+    [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 2.7, rowH) special:NO tag:2004];
+    x += unit * 2.7 + gap;
     [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2006];
     x += unit * 1.4 + gap;
-    [self makeKey:@"回车" frame:CGRectMake(x, y, unit * 2.0, rowH) special:YES tag:2005];
+    [self makeKey:@"回车" frame:CGRectMake(x, y, unit * 1.95, rowH) special:YES tag:2005];
 }
 
 - (void)tapVoiceToggle {
@@ -963,6 +1010,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
 
     if (tag == 2001) return;
+    if (tag == 2007) {
+        [self setMode:(self.mode == IMEKeyboardModeEnglish26 ? self.lastChineseMode : IMEKeyboardModeEnglish26)];
+        return;
+    }
     if (tag == 2002) {
         [self setMode:self.mode == IMEKeyboardModeNumbers ? IMEKeyboardModeChinese9 : IMEKeyboardModeNumbers];
         return;
@@ -1013,7 +1064,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         if (self.abcSelectMode) { self.abcSelectMode = NO; [self layoutTopBar]; [self rebuildKeys]; return; }
         [self doBackspace]; return;
     }
-    if ([t isEqualToString:@"大写"] || [t isEqualToString:@"选词"]) {
+    if ([t isEqualToString:@"大写"] || [t isEqualToString:@"小写"] || [t isEqualToString:@"选词"]) {
         if ([t isEqualToString:@"选词"]) {
             self.abcSelectMode = NO;
             [self layoutTopBar];
