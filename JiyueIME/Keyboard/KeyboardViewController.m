@@ -90,6 +90,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL modeHoldConfirmed;
 @property (nonatomic, copy) NSString *pinyinChoice;
 @property (nonatomic, strong) NSArray<NSString *> *pinyinOptions;
+@property (nonatomic, assign) NSInteger syllablePickIndex;
+@property (nonatomic, strong) NSArray<NSString *> *syllablePickKeys;
+@property (nonatomic, strong) NSArray<NSString *> *syllablePickPinyin;
 @property (nonatomic, assign) NSInteger modePendingIndex;
 @property (nonatomic, strong) UIView *modeToast;
 @end
@@ -136,6 +139,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.modeHoldToken = 0;
     self.modeHoldConfirmed = NO;
     self.modePendingIndex = -1;
+    self.syllablePickIndex = -1;
+    self.syllablePickKeys = @[];
+    self.syllablePickPinyin = @[];
 
     self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = NO;
@@ -811,7 +817,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.composing.length > 0) {
         NSString *display = [self composingDisplayText];
         UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
-        lab.text = self.pinyinChoice.length ? self.pinyinChoice : display;
+        lab.text = (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickPinyin.count)
+            ? self.syllablePickPinyin[self.syllablePickIndex]
+            : (self.pinyinChoice.length ? self.pinyinChoice : display);
         lab.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
         lab.textColor = sk.accent;
         [sv addSubview:lab];
@@ -826,8 +834,27 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [sv addSubview:clear];
         x += 52;
 
-        // 拼音自选：同键多读音时给出可选拼音（326 → fa / da），点哪个就出哪个读音的同音字
-        if (self.pinyinOptions.count > 1) {
+        // 逐音节自选：hui lai / zou kai 点哪个音节就出哪个音节的全部同音字
+        if (self.syllablePickPinyin.count >= 2) {
+            for (NSInteger si = 0; si < (NSInteger)self.syllablePickPinyin.count; si++) {
+                NSString *opt = self.syllablePickPinyin[si];
+                BOOL chosen = (si == self.syllablePickIndex);
+                CGFloat cw = MAX(42, opt.length * 9.0 + 16.0);
+                UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+                chip.frame = CGRectMake(x, 5, cw, h - 10);
+                [chip setTitle:opt forState:UIControlStateNormal];
+                chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+                [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+                chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
+                chip.layer.cornerRadius = 5;
+                chip.layer.borderWidth = 1;
+                chip.layer.borderColor = [sk.accent CGColor];
+                objc_setAssociatedObject(chip, "ime_syl_idx", @(si), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [chip addTarget:self action:@selector(tapSyllablePick:) forControlEvents:UIControlEventTouchUpInside];
+                [sv addSubview:chip];
+                x += cw + 4;
+            }
+        } else if (self.pinyinOptions.count > 1) {
             for (NSString *opt in self.pinyinOptions) {
                 BOOL chosen = [opt isEqualToString:self.pinyinChoice];
                 UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -902,6 +929,14 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     sv.contentOffset = CGPointZero;
 }
 
+- (void)tapSyllablePick:(UIButton *)sender {
+    NSNumber *num = objc_getAssociatedObject(sender, "ime_syl_idx");
+    if (!num) return;
+    NSInteger idx = num.integerValue;
+    self.syllablePickIndex = (idx == self.syllablePickIndex) ? -1 : idx;
+    [self reloadCandidates];
+}
+
 - (void)tapPinyinChoice:(UIButton *)sender {
     NSString *py = objc_getAssociatedObject(sender, "ime_pinyin");
     if (py.length == 0) return;
@@ -959,6 +994,47 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.pinyinOptions = @[];
         self.sentenceCandidates = @[];
         self.candidates = [[IMEEngine shared] commandSuggestionsForInput:[self currentEnglishPrefix] limit:16];
+        [self layoutSentenceBar];
+        [self layoutCandidateBar];
+        [self layoutTopBar];
+        return;
+    }
+    // 逐音节自选：把当前输入切成 zou / kai、hui / lai 等音节，点任一音节出该音节全部同音字
+    if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0 &&
+        (self.mode == IMEKeyboardModeChinese9 || self.mode == IMEKeyboardModeChinese26)) {
+        BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+        NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        NSMutableArray<NSString *> *pys = [NSMutableArray array];
+        NSUInteger pos = 0;
+        for (NSString *seg in segs) {
+            if (seg.length == 0 || pos + seg.length > self.composing.length) continue;
+            if (![[self.composing substringWithRange:NSMakeRange(pos, seg.length)] isEqualToString:seg]) continue;
+            NSString *py = t9 ? [[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:YES] : seg;
+            if (py.length == 0) py = seg;
+            [keys addObject:seg];
+            [pys addObject:py];
+            pos += seg.length;
+        }
+        if (pos == self.composing.length && keys.count) {
+            self.syllablePickKeys = keys;
+            self.syllablePickPinyin = pys;
+        } else {
+            self.syllablePickKeys = @[];
+            self.syllablePickPinyin = @[];
+            self.syllablePickIndex = -1;
+        }
+        if (self.syllablePickIndex >= (NSInteger)keys.count) self.syllablePickIndex = -1;
+    } else {
+        self.syllablePickKeys = @[];
+        self.syllablePickPinyin = @[];
+        self.syllablePickIndex = -1;
+    }
+    if (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickPinyin.count) {
+        self.pinyinChoice = nil;
+        self.sentenceCandidates = @[];
+        self.candidates = [[IMEEngine shared] charactersForPinyin:self.syllablePickPinyin[self.syllablePickIndex]
+                                                            limit:60];
         [self layoutSentenceBar];
         [self layoutCandidateBar];
         [self layoutTopBar];
@@ -1802,6 +1878,34 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
     [self hideExpandedCandidates];
+    // 逐音节自选：点顶栏 hui 挑「回」后，自动消耗 hui 按键并跳到 lai 的同音字列表
+    if (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickKeys.count &&
+        self.candidateSource == IMECandidateSourcePinyin) {
+        NSInteger si = self.syllablePickIndex;
+        NSString *seg = self.syllablePickKeys[si];
+        NSString *py = self.syllablePickPinyin[si];
+        NSString *ctx = [self currentContext];
+        [self.textDocumentProxy insertText:word];
+        [[IMEEngine shared] learnSelection:word forInput:py];
+        if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+        [self recordRecentSentenceWithWord:word pinyin:py];
+        [[IMEStore shared] flush];
+        NSUInteger offset = 0;
+        for (NSInteger i = 0; i < si; i++) offset += self.syllablePickKeys[i].length;
+        NSMutableString *rest = [self.composing mutableCopy];
+        if (offset + seg.length <= rest.length) [rest deleteCharactersInRange:NSMakeRange(offset, seg.length)];
+        self.composing = rest.length ? [rest copy] : @"";
+        self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
+        self.syllablePickIndex = -1;
+        [self reloadCandidates];
+        if (self.composing.length && self.syllablePickPinyin.count >= 1) {
+            // 自动进入下一个音节的同音字，不用再点一次
+            self.syllablePickIndex = 0;
+            [self reloadCandidates];
+        }
+        [self reloadPredictions];
+        return;
+    }
     // 拼音自选上屏：点顶栏 fa 后选中「法」，只消耗 fa 对应的按键，余下按键继续拼
     if (self.pinyinChoice.length && word.length == 1 &&
         self.candidateSource == IMECandidateSourcePinyin) {
