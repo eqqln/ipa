@@ -178,6 +178,35 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return self.wordPinyin[word] ?: @"";
 }
 
+- (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    // 个人整句记忆置顶
+    for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
+        if (rec.text.length == 0 || [seen containsObject:rec.text]) continue;
+        [seen addObject:rec.text];
+        [out addObject:rec.text];
+        if (out.count >= limit) return out;
+    }
+    // 内置高频对话短语按词频排序
+    NSMutableArray<NSDictionary *> *ranked = [NSMutableArray arrayWithCapacity:kIMEPhraseCount];
+    for (int i = 0; i < kIMEPhraseCount; i++) {
+        [ranked addObject:@{@"w": [NSString stringWithUTF8String:kIMEPhrases[i].word],
+                            @"f": @(kIMEPhrases[i].freq)}];
+    }
+    [ranked sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"f"] compare:b[@"f"]];
+    }];
+    for (NSDictionary *d in ranked) {
+        NSString *w = d[@"w"];
+        if (w.length == 0 || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:w];
+        if (out.count >= limit) break;
+    }
+    return out;
+}
+
 - (NSString *)chineseContextFrom:(NSString *)text maxLength:(NSUInteger)maxLength {
     if (text.length == 0) return @"";
     NSUInteger start = text.length;

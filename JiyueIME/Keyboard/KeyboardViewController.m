@@ -940,6 +940,75 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self tapCandidateAtIndex:idx];
 }
 
+#pragma mark - 左下角「常用」：高频整句 / 短语面板，长按才切系统键盘
+
+- (void)handleNextKeyboardLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    [self hideExpandedCandidates];
+    [self handleInputModeListFromView:g.view withEvent:nil];
+}
+
+- (void)showPhrasePanel {
+    [self hideExpandedCandidates];
+    self.candidatesExpanded = YES;
+    IMESkin *sk = [IMESkin shared];
+    UIView *panel = [[UIView alloc] initWithFrame:self.view.bounds];
+    panel.backgroundColor = sk.keyboardBg;
+    panel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:panel];
+    self.expandPanel = panel;
+
+    CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(W - 86, 4, 78, 28);
+    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
+    [close setTitleColor:sk.accent forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [close addTarget:self action:@selector(hideExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:close];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 104, 28)];
+    title.text = @"常用整句 · 点一下直接上屏（长按「常用」切换键盘）";
+    title.font = [UIFont boldSystemFontOfSize:11.5];
+    title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
+    [panel addSubview:title];
+
+    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 34, W - 12, H - 40)];
+    grid.backgroundColor = [UIColor clearColor];
+    [panel addSubview:grid];
+
+    NSArray<NSString *> *phrases = [[IMEEngine shared] frequentPhrasesWithLimit:60];
+    NSInteger cols = W < 370 ? 2 : 3;
+    CGFloat gap = 6, side = 4;
+    CGFloat bw = (grid.bounds.size.width - 2 * side - (cols - 1) * gap) / cols;
+    CGFloat bh = 38;
+    for (NSInteger i = 0; i < (NSInteger)phrases.count; i++) {
+        NSInteger col = i % cols, row = i / cols;
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(side + col * (bw + gap), 4 + row * (bh + gap), bw, bh);
+        [b setTitle:phrases[i] forState:UIControlStateNormal];
+        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:14];
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.titleLabel.minimumScaleFactor = 0.6;
+        b.backgroundColor = [UIColor whiteColor];
+        b.layer.cornerRadius = 6;
+        b.layer.borderWidth = 1;
+        b.layer.borderColor = [sk.separator CGColor];
+        [b addTarget:self action:@selector(tapPhrasePanelItem:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(b, "ime_word", phrases[i], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [grid addSubview:b];
+    }
+    NSInteger rows = (phrases.count + cols - 1) / cols;
+    grid.contentSize = CGSizeMake(grid.bounds.size.width, 8 + rows * (bh + gap));
+}
+
+- (void)tapPhrasePanelItem:(UIButton *)sender {
+    NSString *w = objc_getAssociatedObject(sender, "ime_word");
+    [self hideExpandedCandidates];
+    if (w.length) [self commitText:w];
+}
+
 - (void)tapCandidate:(UIButton *)sender {
     NSString *w = objc_getAssociatedObject(sender, "ime_word");
     if (w.length == 0) return;
@@ -1303,9 +1372,14 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat avail = W - 2 * side - 5 * gap;
     CGFloat unit = avail / 9.7;
     CGFloat x = side;
-    self.nextKeyboardButton = [self makeKey:@"切换" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
+    // 左下角不再放「切换」误触键：短按打开常用短语面板，长按 0.55s 才呼出系统键盘切换列表
+    self.nextKeyboardButton = [self makeKey:@"常用" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
     [self.nextKeyboardButton removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
-    [self.nextKeyboardButton addTarget:self action:@selector(handleInputModeListFromView:withEvent:) forControlEvents:UIControlEventAllTouchEvents];
+    [self.nextKeyboardButton addTarget:self action:@selector(tapKey:) forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *switchLP = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                           action:@selector(handleNextKeyboardLongPress:)];
+    switchLP.minimumPressDuration = 0.55;
+    [self.nextKeyboardButton addGestureRecognizer:switchLP];
     x += unit + gap;
 
     if (handwriting) {
@@ -1358,7 +1432,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [[IMEDiag shared] report:@"kb_first_key" role:@"keyboard" extra:nil synchronous:NO];
     }
 
-    if (tag == 2001) return;
+    if (tag == 2001) {
+        [self showPhrasePanel];
+        return;
+    }
     if (tag == 2007) {
         [self setMode:(self.mode == IMEKeyboardModeEnglish26 ? self.lastChineseMode : IMEKeyboardModeEnglish26)];
         return;

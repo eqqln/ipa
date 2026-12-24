@@ -23,6 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
                               t9:(NSString * _Nullable * _Nullable)t9;
 /// 查询某个词的标准拼音（音节分隔）
 - (NSString *)pinyinForWord:(NSString *)word;
+/// 常用高频短语 + 个人整句记忆（左下角「常用」面板用）
+- (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit;
 /// 取上下文末尾连续中文
 - (NSString *)chineseContextFrom:(NSString * _Nullable)text maxLength:(NSUInteger)maxLength;
 /// 手写识别用高频单字集（按真实词频排序）
