@@ -39,7 +39,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) NSArray<NSString *> *candidates;
 @property (nonatomic, strong) NSArray<NSString *> *predictions;
 @property (nonatomic, strong) UIScrollView *topScroll;
+@property (nonatomic, strong) UIScrollView *sentenceScroll;
 @property (nonatomic, strong) UIScrollView *candidateScroll;
+@property (nonatomic, strong) NSArray<NSString *> *sentenceCandidates;
+@property (nonatomic, assign) CGFloat sentenceBarHeight;
 @property (nonatomic, strong) UIView *modeBar;
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
@@ -124,6 +127,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.topBarHeight = kTopBarHeight;
     self.candidateHeight = kCandidateHeight;
     self.modeBarHeight = kModeBarHeight;
+    self.sentenceBarHeight = 34.0;
     self.sidePad = 0;
     self.selectedCandidateIndex = 0;
     self.abcSelectMode = NO;
@@ -165,19 +169,14 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.topScroll.showsHorizontalScrollIndicator = NO;
     self.topScroll.clipsToBounds = YES;
     [self.view addSubview:self.topScroll];
-    // 顶栏上下滑动调整键盘高度，双击恢复默认高度
-    UIPanGestureRecognizer *heightPan = [[UIPanGestureRecognizer alloc] initWithTarget:self
-                                                                                action:@selector(handleHeightPan:)];
-    heightPan.delegate = self;
-    heightPan.cancelsTouchesInView = NO;
-    [self.topScroll addGestureRecognizer:heightPan];
-    UITapGestureRecognizer *heightReset = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                                  action:@selector(resetKeyboardHeight)];
-    heightReset.numberOfTapsRequired = 2;
-    [self.topScroll addGestureRecognizer:heightReset];
     self.recentChinese = [NSMutableString string];
     self.recentPinyin = [NSMutableString string];
     self.recentCommitTime = [NSDate date];
+
+    self.sentenceScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.sentenceScroll.showsHorizontalScrollIndicator = NO;
+    self.sentenceScroll.clipsToBounds = YES;
+    [self.view addSubview:self.sentenceScroll];
 
     self.candidateScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.candidateScroll.showsHorizontalScrollIndicator = NO;
@@ -213,6 +212,21 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     __weak typeof(self) weak = self;
     self.handwritingView = [[IMEHandwritingView alloc] initWithFrame:CGRectZero];
     self.handwritingView.onStrokesChanged = ^{ [weak handwritingChanged]; };
+
+    // 顶栏 / 整句栏 / 候选栏三行都能上下滑调高度，双击顶栏复位
+    for (UIView *bar in @[self.topScroll, self.sentenceScroll, self.candidateScroll]) {
+        UIPanGestureRecognizer *heightPan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                                    action:@selector(handleHeightPan:)];
+        heightPan.delegate = self;
+        heightPan.cancelsTouchesInView = NO;
+        [bar addGestureRecognizer:heightPan];
+        if (bar != self.candidateScroll) {
+            UITapGestureRecognizer *heightReset = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                                          action:@selector(resetKeyboardHeight)];
+            heightReset.numberOfTapsRequired = 2;
+            [bar addGestureRecognizer:heightReset];
+        }
+    }
 
     [self applySkin];
     [self reloadCandidates];
@@ -294,6 +308,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.contentBg.backgroundColor = [UIColor clearColor];
     self.panelBg.backgroundColor = sk.keyboardBg;
     self.topScroll.backgroundColor = sk.barBg;
+    self.sentenceScroll.backgroundColor = sk.keyboardBg;
     self.candidateScroll.backgroundColor = sk.barBg;
     self.modeBar.backgroundColor = sk.specialKeyBg;
     self.skinStrip.backgroundColor = sk.barBg;
@@ -305,6 +320,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 /* 仅重建依赖尺寸/模式的内容，不碰颜色，避免 layoutSubviews 里递归触发布局 */
 - (void)rebuildAllForCurrentState {
     [self layoutTopBar];
+    [self layoutSentenceBar];
     [self layoutCandidateBar];
     [self rebuildModeBar];
     [self rebuildSkinStrip];
@@ -336,8 +352,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     else if (compact) base = landscape ? 190.0 : 256.0;
     else if (wide) base = landscape ? 210.0 : 300.0;
     else base = landscape ? 200.0 : 286.0;
-    // 手写模式额外加高，画布不再又小又矮
+    // 手写模式额外加高，画布不再又小又矮；整句预选栏单独占一行，不挤压键面
     if (self.mode == IMEKeyboardModeHandwriting) base += landscape ? 44.0 : 68.0;
+    base += self.sentenceBarHeight;
     return MAX(180.0, MIN(520.0, base + [IMEStore shared].keyboardHeightOffset));
 }
 
@@ -347,7 +364,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (![gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) return YES;
     UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
     CGPoint v = [pan velocityInView:self.view];
-    return fabs(v.y) > fabs(v.x) * 1.3 && fabs(v.y) > 60.0;
+    return fabs(v.y) > fabs(v.x) * 1.2 && fabs(v.y) > 20.0;
 }
 
 - (void)handleHeightPan:(UIPanGestureRecognizer *)g {
@@ -363,7 +380,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [IMEStore shared].keyboardHeightOffset = newH - base;
         if (self.heightConstraint) self.heightConstraint.constant = newH;
         [self showHeightHUD:newH];
+        // 强制 layoutAll 重算键面高度：仅 setNeedsLayout 时 lastLayoutSize 不变，
+        // rebuildKeys 不执行，约束改了按键却维持旧高度，看起来像「调高度失效」
+        self.lastLayoutSize = CGSizeZero;
         [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
         return;
     }
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
@@ -377,7 +398,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [IMEStore shared].keyboardHeightOffset = 0;
     if (self.heightConstraint) self.heightConstraint.constant = [self desiredKeyboardHeight];
     [self showHeightHUD:self.heightConstraint.constant];
+    self.lastLayoutSize = CGSizeZero;
     [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
     [[IMEStore shared] flush];
 }
 
@@ -461,6 +484,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             self.keyGap = compact ? 2.5 : (wide ? 6.0 : 4.5);
             self.keySide = 2.0;
         }
+        self.sentenceBarHeight = landscape ? 30.0 : (compact ? 30.0 : 34.0);
         NSInteger hand = [IMEStore shared].handMode;
         CGFloat handInset = (hand == 1 || hand == 2) ? MIN(76.0, W * 0.22) : 0.0;
         CGFloat panelX = (hand == 2) ? handInset : 0.0;
@@ -480,18 +504,20 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         CGFloat bodyH = MAX(120.0, targetH - topGray);
         CGFloat bodyY = oy + topGray;
         CGFloat y1 = self.topBarHeight;
-        CGFloat y2 = y1 + self.candidateHeight;
-        CGFloat y3 = y2 + 1.0;
-        CGFloat y4 = y3 + self.modeBarHeight;
-        CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
+        CGFloat y2 = y1 + self.sentenceBarHeight;
+        CGFloat y3 = y2 + self.candidateHeight;
+        CGFloat y4 = y3 + 1.0;
+        CGFloat y5 = y4 + self.modeBarHeight;
+        CGFloat ky = y5 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
         self.panelBg.frame = CGRectMake(panelX, bodyY, panelW, bodyH);
         self.topScroll.frame = CGRectMake(panelX + self.sidePad, bodyY, topW, self.topBarHeight);
-        self.candidateScroll.frame = CGRectMake(panelX + self.sidePad, bodyY + y1, innerW, self.candidateHeight);
-        [self.view viewWithTag:991].frame = CGRectMake(panelX + self.sidePad, bodyY + y2, innerW, 1.0);
-        self.modeBar.frame = CGRectMake(panelX + self.sidePad, bodyY + y3, innerW, self.modeBarHeight);
+        self.sentenceScroll.frame = CGRectMake(panelX + self.sidePad, bodyY + y1, innerW, self.sentenceBarHeight);
+        self.candidateScroll.frame = CGRectMake(panelX + self.sidePad, bodyY + y2, innerW, self.candidateHeight);
+        [self.view viewWithTag:991].frame = CGRectMake(panelX + self.sidePad, bodyY + y3, innerW, 1.0);
+        self.modeBar.frame = CGRectMake(panelX + self.sidePad, bodyY + y4, innerW, self.modeBarHeight);
         self.keysContainer.frame = CGRectMake(panelX + self.sidePad, bodyY + ky, innerW, MAX(40.0, bodyH - ky));
-        self.skinStrip.frame = CGRectMake(panelX + self.sidePad, bodyY + y4, innerW, kSkinStripHeight);
+        self.skinStrip.frame = CGRectMake(panelX + self.sidePad, bodyY + y5, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
 
         UILabel *dragHint = (UILabel *)[self.view viewWithTag:1998];
@@ -879,6 +905,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)reloadCandidates {
     self.selectedCandidateIndex = 0;
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
+        NSString *ctx = [self currentContext];
+        self.sentenceCandidates = [[IMEEngine shared] sentenceCandidatesForInput:self.composing
+                                                                        context:ctx
+                                                                          limit:12];
         if ([IMEStore shared].syllableSelect && self.composing.length >= 2) {
             // 词组优先：先按整个输入给出词组/整句；没有合适词组时再退回首音节单字逐个选
             NSArray<NSString *> *whole = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
@@ -899,12 +929,75 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         }
     } else if (self.candidateSource == IMECandidateSourceHandwriting) {
         // 由 handwritingChanged 填入
+        self.sentenceCandidates = @[];
     } else {
         self.candidates = @[];
+        self.sentenceCandidates = @[];
     }
+    [self layoutSentenceBar];
     [self layoutCandidateBar];
     [self layoutTopBar];
     if (self.phraseEditorBar) [self showPhraseEditor];
+}
+
+#pragma mark - 上方整句预选栏（整句/连续语句横排，下面候选栏专放词组与单字）
+
+- (void)layoutSentenceBar {
+    UIScrollView *sv = self.sentenceScroll;
+    if (!sv) return;
+    for (UIView *v in sv.subviews) [v removeFromSuperview];
+    CGFloat h = sv.bounds.size.height;
+    if (h <= 0) return;
+    IMESkin *sk = [IMESkin shared];
+    sv.contentOffset = CGPointZero;
+
+    if (self.sentenceCandidates.count == 0) {
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, sv.bounds.size.width - 20, h)];
+        lab.text = @"整句预选 · 输入拼音后可左右滑动选择整句";
+        lab.font = [UIFont systemFontOfSize:11];
+        lab.textColor = [UIColor colorWithRed:0.62 green:0.66 blue:0.72 alpha:1.0];
+        [sv addSubview:lab];
+        sv.contentSize = CGSizeMake(sv.bounds.size.width, h);
+        return;
+    }
+
+    UIFont *f = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+    CGFloat x = 8;
+    for (NSInteger i = 0; i < (NSInteger)self.sentenceCandidates.count; i++) {
+        NSString *w = self.sentenceCandidates[i];
+        NSString *label = w.length > 22 ? [[w substringToIndex:22] stringByAppendingString:@"…"] : w;
+        CGFloat tw = [label sizeWithAttributes:@{NSFontAttributeName: f}].width;
+        CGFloat bw = MAX(72, MIN(320, tw + (i == 0 ? 44 : 24)));
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(x, 3, bw, h - 6);
+        if (i == 0) {
+            [b setTitle:[NSString stringWithFormat:@"整句  %@", label] forState:UIControlStateNormal];
+            b.backgroundColor = [sk.accent colorWithAlphaComponent:0.14];
+            [b setTitleColor:sk.accent forState:UIControlStateNormal];
+            b.layer.borderColor = [sk.accent CGColor];
+        } else {
+            [b setTitle:label forState:UIControlStateNormal];
+            b.backgroundColor = [UIColor whiteColor];
+            [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+            b.layer.borderColor = [sk.separator CGColor];
+        }
+        b.titleLabel.font = f;
+        b.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        b.layer.cornerRadius = 6;
+        b.layer.borderWidth = 1;
+        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 6);
+        objc_setAssociatedObject(b, "ime_word", w, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [b addTarget:self action:@selector(tapSentence:) forControlEvents:UIControlEventTouchUpInside];
+        [sv addSubview:b];
+        x += bw + 4;
+    }
+    sv.contentSize = CGSizeMake(x + 8, h);
+}
+
+- (void)tapSentence:(UIButton *)sender {
+    NSString *w = objc_getAssociatedObject(sender, "ime_word");
+    if (w.length) [self commitCandidate:w];
 }
 
 - (void)layoutCandidateBar {

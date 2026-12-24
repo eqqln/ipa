@@ -650,7 +650,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (cl == 0) continue;
         if (cl == 1 && it.freq < 3000) continue;
         if (cl >= 2 && it.freq < 500) continue;
-        double score = 1600000000.0 + (double)cl * 14000000.0
+        double score = 1450000000.0 + (double)cl * 14000000.0
                      - (double)pos * 600000.0
                      + log((double)it.freq + 1.0) * 20.0
                      + (pos == 0 ? 15000000.0 : 0.0)
@@ -730,7 +730,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return [self candidatesForInput:rawInput context:@""];
 }
 
-- (NSArray<NSString *> *)candidatesForInput:(NSString *)rawInput context:(NSString *)context {
+- (NSArray<NSDictionary *> *)rankedItemsForInput:(NSString *)rawInput context:(NSString *)context {
     NSString *input = imeNormalizeInput(rawInput ?: @"");
     if (input.length == 0) return @[];
     const char *inC = input.UTF8String;
@@ -747,9 +747,9 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (!keyC || strlen(keyC) == 0) continue;
         int level = imeMatchLevel(keyC, "", inC);
         if (level == 0) continue;
-        double score = 3000000000.0 + (double)rec.seq
-                     + (double)MIN(rec.hits, 100) * 0.01
-                     + (level == 3 ? 1000000.0 : 0.0);
+        double score = 1860000000.0 + (double)rec.seq * 0.01
+                     + (double)MIN(rec.hits, 100) * 0.1
+                     + (level == 3 ? 500000.0 : 0.0);
         [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
         if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
@@ -764,8 +764,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             NSString *key = t9Mode ? imeT9OfPinyin(flat) : flat;
             int level = imeMatchLevel(key.UTF8String, "", inC);
             if (level == 0) continue;
-            double score = 2600000000.0 + (double)next.length * 1000000.0
-                         + (level == 3 ? 5000000.0 : 0.0);
+            double score = 1820000000.0 + (double)next.length * 200000.0
+                         + (level == 3 ? 2000000.0 : 0.0);
             [items addObject:@{@"w": next, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
         }
     }
@@ -836,8 +836,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         NSInteger r = 0;
         for (NSString *w in combo) {
             if (w.length == 0) continue;
-            double score = 1700000000.0 - (double)r * 100000.0;
-            [items addObject:@{@"w": w, @"s": @(score), @"exact": @1}];
+            double score = 1780000000.0 - (double)r * 100000.0;
+            [items addObject:@{@"w": w, @"s": @(score), @"exact": @1, @"combo": @1}];
             r++;
         }
     }
@@ -867,16 +867,42 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         return [a[@"w"] compare:b[@"w"]];
     }];
 
-    NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity:60];
+    NSMutableArray<NSDictionary *> *dedup = [NSMutableArray arrayWithCapacity:items.count];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
         if (!w || [seen containsObject:w]) continue;
         [seen addObject:w];
-        [result addObject:w];
-        if (result.count >= 60) break;
+        [dedup addObject:it];
     }
-    return result;
+    return dedup;
+}
+
+- (NSArray<NSString *> *)candidatesForInput:(NSString *)rawInput context:(NSString *)context {
+    NSArray<NSDictionary *> *items = [self rankedItemsForInput:rawInput context:context];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:60];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        // 整句与长短语交给上方「整句预选栏」；候选栏只保留 1~3 字的单字和词组
+        if (w.length > 3 || [it[@"combo"] boolValue]) continue;
+        [out addObject:w];
+        if (out.count >= 60) break;
+    }
+    return out;
+}
+
+- (NSArray<NSString *> *)sentenceCandidatesForInput:(NSString *)rawInput
+                                            context:(NSString *)context
+                                              limit:(NSInteger)limit {
+    NSArray<NSDictionary *> *items = [self rankedItemsForInput:rawInput context:context];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:MAX(1, limit)];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (w.length < 4) continue;
+        [out addObject:w];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
 }
 
 - (NSArray<NSString *> *)sentenceCandidatesForInput:(NSString *)input t9Mode:(BOOL)t9Mode limit:(NSInteger)limit {
