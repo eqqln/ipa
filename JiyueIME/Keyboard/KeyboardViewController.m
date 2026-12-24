@@ -42,6 +42,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) UIView *modeBar;
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
+@property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
 @property (nonatomic, strong) UIButton *nextKeyboardButton;
 @property (nonatomic, strong) IMEHandwritingView *handwritingView;
 @property (nonatomic, strong) UILabel *voiceStatusLabel;
@@ -106,6 +107,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
     self.view.clipsToBounds = YES;
     self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self syncHeightConstraint];
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -151,6 +153,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
+    if (self.heightConstraint) self.heightConstraint.constant = H;
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
     lab.text = @"极跃输入法 · 安全模式";
@@ -219,7 +222,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：完全适配系统实际分配高度，不设高度约束、不抢高度
+#pragma mark - 键盘高度：999 约束收回系统虚高 + 键面铺满真实边界（双保险）
 
 - (BOOL)isLandscapeKeyboard {
     if (@available(iOS 13.0, *)) {
@@ -228,25 +231,53 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             return UIInterfaceOrientationIsLandscape(ws.interfaceOrientation);
         }
     }
-    CGSize v = self.view.bounds.size;
-    if (v.width > 1.0 && v.height > 1.0) return (v.width / v.height) > 1.5;
     return NO;
 }
 
-- (CGFloat)keyboardHeight {
-    CGFloat h = self.view.bounds.size.height;
-    if (h > 100.0) return h;
-    return [self isLandscapeKeyboard] ? 216.0 : kBaseKeyboardHeight;
+- (CGFloat)desiredKeyboardHeight {
+    CGSize scr = [UIScreen mainScreen].bounds.size;
+    CGFloat devShort = MIN(scr.width, scr.height);
+    if (devShort <= 0) devShort = 390.0;
+    BOOL landscape = [self isLandscapeKeyboard];
+    BOOL compact = devShort < 370.0;
+    BOOL wide = devShort > 430.0;
+    BOOL tablet = devShort >= 600.0;
+    if (tablet) return landscape ? 240.0 : 310.0;
+    if (compact) return landscape ? 190.0 : 256.0;
+    if (wide) return landscape ? 210.0 : 300.0;
+    return landscape ? 200.0 : 286.0;
+}
+
+- (void)syncHeightConstraint {
+    CGFloat desired = [self desiredKeyboardHeight];
+    self.preferredContentSize = CGSizeMake(0, desired);
+    if (!self.heightConstraint || self.heightConstraint.firstItem != self.view) {
+        if (self.heightConstraint) self.heightConstraint.active = NO;
+        self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:desired];
+        self.heightConstraint.priority = (UILayoutPriority)999;
+        self.heightConstraint.active = YES;
+    } else if (fabs(self.heightConstraint.constant - desired) > 0.5) {
+        self.heightConstraint.constant = desired;
+    }
+    if (!self.heightConstraint.active) self.heightConstraint.active = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self syncHeightConstraint];
+    [self.view setNeedsUpdateConstraints];
     [self.view setNeedsLayout];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    [self syncHeightConstraint];
     [self layoutAll];
+}
+
+- (void)updateViewConstraints {
+    [super updateViewConstraints];
+    [self syncHeightConstraint];
 }
 
 - (void)layoutAll {
@@ -277,7 +308,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        CGFloat H = [self keyboardHeight];
+        [self syncHeightConstraint];
+        CGFloat H = self.view.bounds.size.height;
+        if (H < 100.0) H = [self desiredKeyboardHeight];
         CGFloat oy = 0.0;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
