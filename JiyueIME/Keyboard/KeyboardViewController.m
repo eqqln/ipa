@@ -107,9 +107,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = YES;
-    // iOS 26 高度协商：viewDidLoad 只挂一次 750 约束，之后布局过程不碰它，避免打断系统收回虚高
+    // 苹果文档写法：根视图高度约束用 required(1000) 覆盖系统默认键盘高度，
+    // viewDidLoad 只挂一次，之后布局过程不碰它，让根容器本身收回到目标高度，
+    // 系统毛玻璃背景就不会顺着顶部透明区糊满整屏
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
-    self.heightConstraint.priority = (UILayoutPriority)750;
+    self.heightConstraint.priority = UILayoutPriorityRequired;
     self.heightConstraint.active = YES;
 
     self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
@@ -235,7 +237,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：viewDidLoad 一次挂 750 约束，布局期不碰高度
+#pragma mark - 键盘高度：viewDidLoad 一次挂 required(1000) 约束，根容器收回目标高度
 
 - (BOOL)isLandscapeKeyboard {
     if (@available(iOS 13.0, *)) {
@@ -264,6 +266,17 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.view setNeedsLayout];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    CGFloat viewH = self.view.bounds.size.height;
+    CGFloat targetH = [self desiredKeyboardHeight];
+    [[IMEDiag shared] report:@"kb_height_final" role:@"keyboard"
+                       extra:@{@"view_h": @(viewH), @"target_h": @(targetH),
+                               @"oy": @(MAX(0.0, viewH - targetH)),
+                               @"width": @(self.view.bounds.size.width)}
+                  synchronous:NO];
 }
 
 - (void)viewWillLayoutSubviews {
