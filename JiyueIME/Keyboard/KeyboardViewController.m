@@ -107,14 +107,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = YES;
-    // 苹果文档写法：根视图高度约束用 required(1000) 覆盖系统默认键盘高度，
-    // viewDidLoad 只挂一次，之后布局过程不碰它，让根容器本身收回到目标高度，
-    // 系统毛玻璃背景就不会顺着顶部透明区糊满整屏
+    self.view.layer.cornerRadius = 18.0;
+    self.view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    // iOS 26 高度协商：999 优先级只挂一次，之后布局期不再触碰，
+    // 系统动画结束后根容器收回到目标高度，顶部不再残留大块灰色系统背板
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
-    self.heightConstraint.priority = UILayoutPriorityRequired;
+    self.heightConstraint.priority = (UILayoutPriority)999;
     self.heightConstraint.active = YES;
 
     self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
+    self.contentBg.layer.cornerRadius = 18.0;
+    self.contentBg.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    self.contentBg.clipsToBounds = YES;
     [self.view addSubview:self.contentBg];
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -237,7 +241,20 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：viewDidLoad 一次挂 required(1000) 约束，根容器收回目标高度
+#pragma mark - 键盘高度：viewDidLoad 一次挂 999 约束，顶部 12pt 灰过渡 + 上圆角
+
+/* 系统键盘背板（self.view.superview）默认直角，给宿主容器上左/上右做圆角，
+   让灰蒙蒙的键盘外框从左右直角变成 iOS 26 风格的圆角 */
+- (void)roundHostContainerCorners {
+    UIView *host = self.view.superview;
+    if (!host) return;
+    if (host.bounds.size.width < 200.0 || host.bounds.size.height < 100.0) return;
+    // 只处理键盘背板容器，避免误伤全屏窗口根视图
+    if (host.bounds.size.height > self.view.bounds.size.height + 140.0) return;
+    host.layer.cornerRadius = 18.0;
+    host.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    host.clipsToBounds = YES;
+}
 
 - (BOOL)isLandscapeKeyboard {
     if (@available(iOS 13.0, *)) {
@@ -312,23 +329,29 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        // 键面高度锁死在目标值，系统容器给虚高时整体贴底，键面绝不跟着膨胀
+        [self roundHostContainerCorners];
+
+        // 键面高度锁死在目标值，顶部只留 12pt 系统灰过渡条（画对号那一厘米高），
+        // 系统容器给虚高时整体贴底，键面绝不跟着膨胀
         CGFloat targetH = [self desiredKeyboardHeight];
         CGFloat H = self.view.bounds.size.height;
         CGFloat oy = MAX(0.0, H - targetH);
+        CGFloat topGray = 12.0;
+        CGFloat bodyH = MAX(120.0, targetH - topGray);
+        CGFloat bodyY = oy + topGray;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
         CGFloat y3 = y2 + 1.0;
         CGFloat y4 = y3 + self.modeBarHeight;
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
-        self.contentBg.frame = CGRectMake(0, oy, W, targetH);
-        self.topScroll.frame = CGRectMake(self.sidePad, oy, innerW, self.topBarHeight);
-        self.candidateScroll.frame = CGRectMake(self.sidePad, oy + y1, innerW, self.candidateHeight);
-        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, oy + y2, innerW, 1.0);
-        self.modeBar.frame = CGRectMake(self.sidePad, oy + y3, innerW, self.modeBarHeight);
-        self.keysContainer.frame = CGRectMake(self.sidePad, oy + ky, innerW, MAX(40.0, targetH - ky));
-        self.skinStrip.frame = CGRectMake(self.sidePad, oy + y4, innerW, kSkinStripHeight);
+        self.contentBg.frame = CGRectMake(0, bodyY, W, bodyH);
+        self.topScroll.frame = CGRectMake(self.sidePad, bodyY, innerW, self.topBarHeight);
+        self.candidateScroll.frame = CGRectMake(self.sidePad, bodyY + y1, innerW, self.candidateHeight);
+        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, bodyY + y2, innerW, 1.0);
+        self.modeBar.frame = CGRectMake(self.sidePad, bodyY + y3, innerW, self.modeBarHeight);
+        self.keysContainer.frame = CGRectMake(self.sidePad, bodyY + ky, innerW, MAX(40.0, bodyH - ky));
+        self.skinStrip.frame = CGRectMake(self.sidePad, bodyY + y4, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
 
         CGSize nowSize = self.view.bounds.size;
