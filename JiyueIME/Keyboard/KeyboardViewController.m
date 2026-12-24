@@ -455,7 +455,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         CGFloat handInset = (hand == 1 || hand == 2) ? MIN(76.0, W * 0.22) : 0.0;
         CGFloat panelX = (hand == 2) ? handInset : 0.0;
         CGFloat panelW = MAX(160.0, W - handInset);
-        self.sidePad = tablet ? MAX(24.0, (panelW - 560.0) / 2.0) : 0.0;
+        // 左右预留约 4.6mm（sidePad 11pt + keySide 2pt = 13pt），九键最左列不再贴屏幕边缘
+        CGFloat edgePad = MIN(11.0, panelW * 0.035);
+        self.sidePad = tablet ? MAX(24.0, (panelW - 560.0) / 2.0) : edgePad;
         CGFloat innerW = MAX(120.0, panelW - 2.0 * self.sidePad);
         CGFloat topW = MAX(80.0, innerW - 96.0); // 给右侧高度拖拽提示留位，不遮挡联想词
 
