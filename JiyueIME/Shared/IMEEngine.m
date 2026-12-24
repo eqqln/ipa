@@ -561,6 +561,72 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return [letters componentsJoinedByString:@" "];
 }
 
+/* 整句没完整命中时，给出当前输入的最长多字前缀词组。
+   例如打「你好，吃饭了吗，今天天气不错」而词库没有整句时，
+   先给「你好」「你好，吃饭了吗」这类词组，选完只消耗对应按键，余下继续拼后半句。 */
+- (NSArray<NSDictionary *> *)leadingPhraseCandidatesForInput:(NSString *)input limit:(NSInteger)limit {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length < 3) return @[];
+    BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
+    const char *inC = raw.UTF8String;
+    size_t inLen = strlen(inC);
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
+
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        const char *k = t9Mode ? it.t9 : it.full;
+        size_t kl = strlen(k);
+        if (kl == 0 || kl >= inLen) continue;
+        if (strncmp(inC, k, kl) != 0) continue;
+        NSString *w = [NSString stringWithUTF8String:it.word];
+        if (w.length < 2) continue;
+        double score = (double)kl * 100000.0 + log((double)it.freq + 1.0) * 10.0;
+        [items addObject:@{@"w": w, @"key": [NSString stringWithUTF8String:k], @"s": @(score)}];
+    }
+    for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
+        if (rec.text.length < 2) continue;
+        NSString *key = t9Mode ? rec.t9 : rec.pinyin;
+        if (key.length == 0 || key.length >= raw.length) continue;
+        if (![raw hasPrefix:key]) continue;
+        double score = (double)key.length * 100000.0 + 90000.0;
+        [items addObject:@{@"w": rec.text, @"key": key, @"s": @(score)}];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return [a[@"w"] compare:b[@"w"]];
+    }];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:limit];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:it];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
+- (NSString *)prefixKeyForWord:(NSString *)word input:(NSString *)input {
+    if (word.length < 2) return nil;
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length < 3) return nil;
+    BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
+    NSString *py = [self pinyinForWord:word];
+    if (py.length == 0) {
+        for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
+            if ([rec.text isEqualToString:word]) { py = rec.pinyin; break; }
+        }
+    }
+    if (py.length == 0) return nil;
+    NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
+    NSString *key = t9Mode ? imeT9OfPinyin(flat) : flat;
+    if (key.length == 0 || key.length >= raw.length) return nil;
+    return [raw hasPrefix:key] ? key : nil;
+}
+
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -624,6 +690,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     BOOL t9Mode = (inC[0] >= '0' && inC[0] <= '9');
 
     NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
+    BOOL hasExactWholePhrase = NO;
 
     // 0) 个人整句记忆：用户打过的整句话，下次同样拼音/九键数字直接置顶
     for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
@@ -636,6 +703,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
                      + (double)MIN(rec.hits, 100) * 0.01
                      + (level == 3 ? 1000000.0 : 0.0);
         [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+        if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
 
     // 0.5) 上下文接续联想：上一词/上一句 + 当前输入，直接给出续接词组或整句
@@ -686,15 +754,18 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         double score = 0;
         if (level == 3) {
             if (it.syllables == 1) {
-                score = 1500000000.0 + lf * 100000.0;
+                // 多音节输入时单字一律让位给词组/整句，不再抢第一屏
+                score = (inLen >= 3 ? 1400000000.0 : 1500000000.0) + lf * 100000.0;
             } else if (phrase) {
-                score = 1450000000.0 + it.syllables * 20000000.0 + lf * 10000.0;
+                score = 1950000000.0 + it.syllables * 1000000.0 + lf * 10000.0;
+                if (strlen(it.t9) == inLen || (strlen(it.full) == inLen)) hasExactWholePhrase = YES;
             } else {
                 score = 1300000000.0 + it.syllables * 10000000.0 + lf * 10000.0;
             }
         } else if (level == 2) {
-            double cover = t9Mode ? ((double)inLen / (double)strlen(it.t9))
-                                  : ((double)inLen / (double)strlen(it.full));
+            // 覆盖率 = 候选键长 / 输入长度（越接近 1 表示覆盖越多输入），旧写法分子分母颠倒导致长输入单字霸屏
+            double cover = t9Mode ? ((double)strlen(it.t9) / (double)inLen)
+                                  : ((double)strlen(it.full) / (double)inLen);
             score = 1000000000.0 + cover * 300000000.0 + lf * 10000.0
                   + it.syllables * 1000000.0 + (phrase ? 20000000.0 : 0.0);
         } else {
@@ -717,9 +788,19 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         NSInteger r = 0;
         for (NSString *w in combo) {
             if (w.length == 0) continue;
-            double score = 900000000.0 - (double)r * 300000.0;
+            double score = 1700000000.0 - (double)r * 100000.0;
             [items addObject:@{@"w": w, @"s": @(score), @"exact": @1}];
             r++;
+        }
+    }
+
+    // 3.5) 整句词库没有完整命中时，给出可先上屏的多字前缀词组（如「你好」），
+    //      点选后只消耗对应按键，余下按键继续出「吃饭了吗」，绝不直接掉回单字
+    if (!hasExactWholePhrase && inLen >= 3) {
+        NSArray<NSDictionary *> *chunks = [self leadingPhraseCandidatesForInput:input limit:16];
+        for (NSDictionary *ch in chunks) {
+            double score = 1800000000.0 + [ch[@"s"] doubleValue];
+            [items addObject:@{@"w": ch[@"w"], @"s": @(score), @"exact": @1}];
         }
     }
 

@@ -35,6 +35,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)pinyinDisplayForInput:(NSString *)input
                                  t9:(BOOL)t9Mode
                      preferredPinyin:(NSString * _Nullable)preferred;
+/// 前缀词组：整句没有完整命中时，给出可先上屏的多字词组及对应键串（余下按键继续拼后半句）
+- (NSArray<NSDictionary *> *)leadingPhraseCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
+/// 判断候选词是否只是当前输入的前缀词组，返回其占用的输入键串；完整命中返回 nil
+- (NSString * _Nullable)prefixKeyForWord:(NSString *)word input:(NSString *)input;
 /// 常用高频短语 + 个人整句记忆（左下角「常用」面板用）
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit;
 /// 取上下文末尾连续中文

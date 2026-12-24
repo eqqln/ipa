@@ -1339,6 +1339,27 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)commitCandidate:(NSString *)word {
     [self hideExpandedCandidates];
+    // 词组分段上屏：整句没有完整命中时，点「你好」只上屏这一词组，
+    // 消耗对应按键，余下按键继续拼「吃饭了吗」，不会直接掉回单字
+    if (self.candidateSource == IMECandidateSourcePinyin) {
+        NSString *prefixKey = [[IMEEngine shared] prefixKeyForWord:word input:self.composing];
+        if (prefixKey.length) {
+            NSString *ctx = [self currentContext];
+            [self.textDocumentProxy insertText:word];
+            [[IMEEngine shared] learnSelection:word forInput:prefixKey];
+            if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+            [self recordRecentSentenceWithWord:word pinyin:prefixKey];
+            [[IMEStore shared] flush];
+            NSMutableString *rest = [self.composing mutableCopy];
+            if (prefixKey.length <= rest.length) [rest deleteCharactersInRange:NSMakeRange(0, prefixKey.length)];
+            self.composing = rest.length ? [rest copy] : @"";
+            self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
+            self.abcSelectMode = NO;
+            [self reloadCandidates];
+            [self reloadPredictions];
+            return;
+        }
+    }
     // 逐音选字：点单字同音候选时只上屏这一字，剩余拼音留在拼写区继续挑下一个字
     if ([IMEStore shared].syllableSelect && self.candidateSource == IMECandidateSourcePinyin &&
         word.length == 1 && [[IMEEngine shared] word:word matchesFirstSyllableOfInput:self.composing]) {
