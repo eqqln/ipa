@@ -1526,6 +1526,25 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     return b;
 }
 
+typedef struct {
+    CGFloat unit;
+    CGFloat returnW;
+    CGFloat returnX;
+    CGFloat periodRight;
+} IMEBottomMetrics;
+
+// 底行几何基准：九键右侧功能列与「回车」等宽并右边缘齐平，1~9 三列放宽到「句号」右边缘
+static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
+    CGFloat avail = W - 2 * side - 5 * gap;
+    CGFloat unit = avail / 9.3;
+    IMEBottomMetrics m;
+    m.unit = unit;
+    m.returnW = unit * 1.95;
+    m.returnX = W - side - m.returnW;
+    m.periodRight = side + unit * 7.35 + 4 * gap; // 句号右边缘 = 回车左边缘 - gap
+    return m;
+}
+
 - (void)rebuildKeys {
     UIView *box = self.keysContainer;
     for (UIView *v in box.subviews) [v removeFromSuperview];
@@ -1586,13 +1605,25 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
 
     if (self.mode == IMEKeyboardModeChinese9) {
-        // 四列对齐：3 / 6 / 9 竖成一线，右侧功能列「清空 / 数字 / 删除」也竖成一线
-        [self drawRow:@[@"1 标点", @"2 abc", @"3 def", @"清空"]
-                    y:topGap rowH:rowH indent:0 specials:@[@(3)]];
-        [self drawRow:@[@"4 ghi", @"5 jkl", @"6 mno", @"数字"]
-                    y:topGap + rowH + gap rowH:rowH indent:0 specials:@[@(3)]];
-        [self drawRow:@[@"7 pqrs", @"8 tuv", @"9 wxyz", @"删除"]
-                    y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(3)]];
+        // 右侧「清空 / 数字 / 删除」与底行「回车」等宽并右边缘齐平；
+        // 1~9 三列放宽到「句号」右边缘，3 / 6 / 9 竖成一线，列间距与底行统一
+        IMEBottomMetrics bm = imeBottomMetrics(W, gap, side);
+        CGFloat colW = (bm.periodRight - side - 2 * gap) / 3.0;
+        NSArray<NSArray<NSString *> *> *rows = @[
+            @[@"1 标点", @"2 abc", @"3 def", @"清空"],
+            @[@"4 ghi", @"5 jkl", @"6 mno", @"数字"],
+            @[@"7 pqrs", @"8 tuv", @"9 wxyz", @"删除"]
+        ];
+        for (NSInteger r = 0; r < 3; r++) {
+            CGFloat y = topGap + r * (rowH + gap);
+            NSArray<NSString *> *row = rows[r];
+            for (NSInteger c = 0; c < 3; c++) {
+                [self makeKey:row[c] frame:CGRectMake(side + c * (colW + gap), y, colW, rowH)
+                     special:NO tag:1000 + c];
+            }
+            [self makeKey:row[3] frame:CGRectMake(bm.returnX, y, bm.returnW, rowH)
+                 special:YES tag:1003];
+        }
         [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
         return;
     }
@@ -1650,9 +1681,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)drawBottomRowY:(CGFloat)y rowH:(CGFloat)rowH handwriting:(BOOL)handwriting {
     CGFloat W = self.keysContainer.bounds.size.width;
     CGFloat gap = self.keyGap, side = self.keySide;
-    CGFloat avail = W - 2 * side - 5 * gap;
     // 9.3 个单位正好铺满整行，右侧不留空白，回车与右列功能键齐平贴右
-    CGFloat unit = avail / 9.3;
+    CGFloat unit = imeBottomMetrics(W, gap, side).unit;
     CGFloat x = side;
     // 左下角不再放「切换」误触键：短按打开常用短语面板，长按 0.55s 才呼出系统键盘切换列表
     self.nextKeyboardButton = [self makeKey:@"常用" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];
