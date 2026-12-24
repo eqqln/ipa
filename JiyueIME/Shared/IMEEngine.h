@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
                                               limit:(NSInteger)limit;
 /// 联想词：基于个人上下轮记忆 + 主流对话接续
 - (NSArray<NSString *> *)predictionsForContext:(NSString *)context;
+/// 程序员 / 管理员命令联想：输入 admin 自动给 root / configure 等，回车直接补全上屏
+- (NSArray<NSString *> *)commandSuggestionsForInput:(NSString *)prefix limit:(NSInteger)limit;
 /// 用户选中某词时调用，写入个人首选记忆
 - (void)learnSelection:(NSString *)word forInput:(NSString *)input;
 /// 用户选中联想词时调用
@@ -31,6 +33,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSString *> *)syllablesForInput:(NSString *)input;
 /// 逐音选字：给出首个音节的全部同音候选，按词频排序
 - (NSArray<NSString *> *)syllableCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
+/// 拼音自选：当前输入串所有可能的音节读法（九键 326 → fa / da …），供顶栏点选
+- (NSArray<NSString *> *)pinyinOptionsForInput:(NSString *)input limit:(NSInteger)limit;
+/// 指定拼音的全部同音单字，按词频排序（fa → 法 / 发 / 罚 …）
+- (NSArray<NSString *> *)charactersForPinyin:(NSString *)pinyin limit:(NSInteger)limit;
 /// 判断候选字是否只对应输入的首音节（用于逐音上屏后保留剩余拼音）
 - (BOOL)word:(NSString *)word matchesFirstSyllableOfInput:(NSString *)input;
 /// 取某音节键位对应的拼音字母（九键数字串回显用）

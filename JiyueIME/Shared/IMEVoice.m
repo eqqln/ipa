@@ -10,7 +10,24 @@
 @property (nonatomic, copy) NSString *lastText;
 @property (nonatomic, assign) BOOL recording;
 @property (nonatomic, assign) BOOL finishing;
+@property (nonatomic, assign) BOOL onDeviceAttempt;
 @end
+
+static NSString *imeVoiceErrorMessage(NSError *error) {
+    if (!error) return nil;
+    NSString *desc = error.localizedDescription ?: @"";
+    if (error.code == 1101 || [desc rangeOfString:@"No speech detected" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return @"没听清声音，请靠近麦克风再说一次";
+    }
+    if ([desc rangeOfString:@"network" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [desc rangeOfString:@"internet" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return @"网络不可用，请检查网络后重试";
+    }
+    if ([desc rangeOfString:@"microphone" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return @"麦克风启动失败，请允许麦克风权限";
+    }
+    return [@"语音识别失败：" stringByAppendingString:desc];
+}
 
 @implementation IMEVoiceRecorder
 
@@ -22,8 +39,12 @@
 }
 
 - (void)start {
+    [self startWithOnDevice:NO];
+}
+
+- (void)startWithOnDevice:(BOOL)onDevice {
     @try {
-        [self startSafe];
+        [self startSafeOnDevice:onDevice];
     } @catch (NSException *e) {
         NSLog(@"[JiyueIME] 语音启动异常：%@", e.reason);
         [self cleanup];
@@ -31,9 +52,10 @@
     }
 }
 
-- (void)startSafe {
+- (void)startSafeOnDevice:(BOOL)onDevice {
     if (self.recording) return;
     self.finishing = NO;
+    self.onDeviceAttempt = onDevice;
     self.lastText = @"";
 
     SFSpeechRecognizer *rec = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:@"zh-CN"]];
@@ -69,8 +91,8 @@
     SFSpeechAudioBufferRecognitionRequest *req = [SFSpeechAudioBufferRecognitionRequest new];
     req.shouldReportPartialResults = YES;
     if ([req respondsToSelector:@selector(setTaskHint:)]) req.taskHint = SFSpeechRecognitionTaskHintDictation;
-    // 键盘扩展内优先走设备端识别，免去联网受限导致的静默失败
-    if (@available(iOS 16.0, *)) {
+    // 在线识别准确率更高；No speech detected 时自动切设备端离线重试一次
+    if (onDevice && @available(iOS 16.0, *)) {
         if (rec.supportsOnDeviceRecognition) req.requiresOnDeviceRecognition = YES;
     }
     self.request = req;
@@ -99,8 +121,18 @@
                 if (weak.onPartial) weak.onPartial(txt);
             }
             if (error || result.isFinal) {
-                NSString *msg = nil;
-                if (error && error.code != 203) msg = error.localizedDescription;
+                if (error && !onDevice && !weak.finishing) {
+                    NSString *desc = error.localizedDescription ?: @"";
+                    BOOL retry = (error.code == 1101 ||
+                                  [desc rangeOfString:@"No speech detected" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                  [desc rangeOfString:@"network" options:NSCaseInsensitiveSearch].location != NSNotFound);
+                    if (retry && @available(iOS 16.0, *) && rec.supportsOnDeviceRecognition) {
+                        [weak cleanup];
+                        [weak startWithOnDevice:YES];
+                        return;
+                    }
+                }
+                NSString *msg = (error && error.code != 203) ? imeVoiceErrorMessage(error) : nil;
                 [weak cleanup];
                 if (weak.onFinish) weak.onFinish(weak.lastText ?: @"", msg);
             }

@@ -1,4 +1,5 @@
 #import "IMEEngine.h"
+#import "IMECommandData.h"
 #import "IMEStore.h"
 #import "IMELexiconData.h"
 #import "IMEPhraseData.h"
@@ -391,6 +392,64 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         return NSOrderedSame;
     }];
     NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:w];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
+#pragma mark - 拼音自选（同键多拼音，如九键 326 → fa / da）
+
+- (NSArray<NSString *> *)pinyinOptionsForInput:(NSString *)input limit:(NSInteger)limit {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length == 0) return @[];
+    BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
+    NSMutableDictionary<NSString *, NSNumber *> *best = [NSMutableDictionary dictionary];
+    NSInteger maxL = MIN((NSInteger)raw.length, 6);
+    for (NSInteger L = 1; L <= maxL; L++) {
+        NSString *prefix = [raw substringToIndex:(NSUInteger)L];
+        for (int i = 0; i < kIMEDisplaySyllableCount; i++) {
+            NSString *s = [NSString stringWithUTF8String:kIMEDisplaySyllables[i]];
+            NSString *key = t9Mode ? imeT9OfPinyin(s) : s;
+            if (![key isEqualToString:prefix]) continue;
+            double w = 1000.0;
+            const char *syl = kIMEDisplaySyllables[i];
+            for (int j = 0; j < self.builtinCount; j++) {
+                if (self.builtin[j].syllables == 1 && strcmp(self.builtin[j].full, syl) == 0) {
+                    w = (double)self.builtin[j].freq; break;
+                }
+            }
+            double score = log(w + 1.0) + (double)L * 12.0;
+            NSNumber *old = best[s];
+            if (!old || score > old.doubleValue) best[s] = @(score);
+        }
+    }
+    NSArray<NSString *> *sorted = [best keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        return [b compare:a];
+    }];
+    return [sorted subarrayWithRange:NSMakeRange(0, MIN(limit, (NSInteger)sorted.count))];
+}
+
+- (NSArray<NSString *> *)charactersForPinyin:(NSString *)pinyin limit:(NSInteger)limit {
+    if (pinyin.length == 0) return @[];
+    const char *py = pinyin.UTF8String;
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        if (it.syllables != 1 || strcmp(it.full, py) != 0) continue;
+        NSString *w = [NSString stringWithUTF8String:it.word];
+        if (w.length != 1) continue;
+        [items addObject:@{@"w": w, @"f": @(it.freq)}];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"f"] compare:a[@"f"]];
+    }];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:limit];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
@@ -1042,6 +1101,47 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         [seen addObject:w];
         [out addObject:w];
         if (out.count >= 8) break;
+    }
+    return out;
+}
+
+- (NSArray<NSString *> *)commandSuggestionsForInput:(NSString *)prefix limit:(NSInteger)limit {
+    NSString *p = [[prefix lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+
+    BOOL adminContext = NO;
+    if (p.length) {
+        NSArray *adminWords = @[@"admin", @"root", @"sudo", @"su", @"passwd", @"chmod",
+                                @"chown", @"useradd", @"visudo", @"whoami", @"configure", @"config"];
+        for (NSString *aw in adminWords) {
+            if ([p hasPrefix:aw] || [aw hasPrefix:p]) { adminContext = YES; break; }
+        }
+    }
+
+    for (int i = 0; i < kIMECommandCount; i++) {
+        const char *w = kIMECommands[i].word;
+        NSString *cmd = [NSString stringWithUTF8String:w];
+        if ([seen containsObject:cmd]) continue;
+        double score = (double)kIMECommands[i].freq;
+        BOOL prefixHit = (p.length == 0 || [cmd hasPrefix:p]);
+        BOOL related = adminContext && ([cmd isEqualToString:@"root"] || [cmd isEqualToString:@"configure"] ||
+                                        [cmd isEqualToString:@"sudo"] || [cmd isEqualToString:@"chmod"] ||
+                                        [cmd isEqualToString:@"passwd"] || [cmd isEqualToString:@"visudo"] ||
+                                        [cmd isEqualToString:@"whoami"] || [cmd isEqualToString:@"useradd"]);
+        if (p.length > 0 && !prefixHit && !related) continue;
+        if (!prefixHit) score *= 0.6;
+        if (p.length && [cmd isEqualToString:p]) score *= 1.5; // 已完整输入时回车保持原词，滑选再换后续命令
+        [seen addObject:cmd];
+        [items addObject:@{@"w": cmd, @"s": @(score)}];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"s"] compare:a[@"s"]];
+    }];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:limit];
+    for (NSDictionary *it in items) {
+        [out addObject:it[@"w"]];
+        if ((NSInteger)out.count >= limit) break;
     }
     return out;
 }

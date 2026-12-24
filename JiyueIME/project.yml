@@ -42,8 +42,8 @@ targets:
         CFBundleExecutable: JiyueIME
         CFBundlePackageType: APPL
         CFBundleIdentifier: com.jiyue.ime2026
-        CFBundleShortVersionString: "1.10.3"
-        CFBundleVersion: "43"
+        CFBundleShortVersionString: "1.10.4"
+        CFBundleVersion: "44"
         MinimumOSVersion: "13.0"
         UIDeviceFamily: [1, 2]
         UILaunchScreen: {}
@@ -61,6 +61,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSMicrophoneUsageDescription: "极跃输入法需要麦克风权限，用于在键盘内直接语音输入"
         NSSpeechRecognitionUsageDescription: "极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用"
+    entitlements:
+      path: JiyueIME.entitlements
     settings:
       PRODUCT_NAME: JiyueIME
       PRODUCT_BUNDLE_IDENTIFIER: com.jiyue.ime2026
@@ -88,8 +90,8 @@ targets:
         CFBundleExecutable: JiyueKeyboard
         CFBundlePackageType: XPC!
         CFBundleIdentifier: com.jiyue.ime2026.keyboard
-        CFBundleShortVersionString: "1.10.3"
-        CFBundleVersion: "43"
+        CFBundleShortVersionString: "1.10.4"
+        CFBundleVersion: "44"
         MinimumOSVersion: "13.0"
         NSExtension:
           NSExtensionAttributes:
@@ -101,6 +103,8 @@ targets:
           NSExtensionPrincipalClass: KeyboardViewController
         NSMicrophoneUsageDescription: "极跃输入法需要麦克风权限，用于在键盘内直接语音输入"
         NSSpeechRecognitionUsageDescription: "极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用"
+    entitlements:
+      path: JiyueKeyboard.entitlements
     settings:
       PRODUCT_NAME: JiyueKeyboard
       PRODUCT_MODULE_NAME: JiyueKeyboard

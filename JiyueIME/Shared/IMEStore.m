@@ -110,7 +110,10 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![root isKindOfClass:[NSDictionary class]]) return;
     self.sequence = [root[@"seq"] respondsToSelector:@selector(integerValue)] ? [root[@"seq"] integerValue] : 0;
-    self.skinIndex = [root[@"skin"] respondsToSelector:@selector(integerValue)] ? [root[@"skin"] integerValue] : 0;
+    NSInteger savedSkin = [root[@"skin"] respondsToSelector:@selector(integerValue)] ? [root[@"skin"] integerValue] : 0;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (savedSkin == 0 && [ud objectForKey:@"ime_skin_index"]) savedSkin = [ud integerForKey:@"ime_skin_index"];
+    self.skinIndex = savedSkin;
     self.keyboardHeightOffset = [root[@"kbOffset"] respondsToSelector:@selector(doubleValue)] ? [root[@"kbOffset"] doubleValue] : 0.0;
     self.handMode = [root[@"hand"] respondsToSelector:@selector(integerValue)] ? [root[@"hand"] integerValue] : 0;
     self.syllableSelect = [root[@"syl"] respondsToSelector:@selector(boolValue)] ? [root[@"syl"] boolValue] : YES;
@@ -205,6 +208,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
                                @"syl": @(self.syllableSelect),
                                @"customPhrases": [self.customPhrases copy],
                                @"words": ws, @"pairs": ps, @"sentences": ss};
+        [[NSUserDefaults standardUserDefaults] setInteger:self.skinIndex forKey:@"ime_skin_index"];
         if (!self.storageURL) return;
         NSError *err = nil;
         NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
@@ -244,6 +248,16 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         }
         rec.hits += 1;
         rec.seq = self.sequence;
+        [self saveSoon];
+    }
+}
+
+- (void)setSkinIndex:(NSInteger)skinIndex {
+    NSInteger clamped = MAX(0, MIN(4, skinIndex));
+    @synchronized (self.lock) {
+        if (_skinIndex == clamped) return;
+        _skinIndex = clamped;
+        [[NSUserDefaults standardUserDefaults] setInteger:clamped forKey:@"ime_skin_index"];
         [self saveSoon];
     }
 }

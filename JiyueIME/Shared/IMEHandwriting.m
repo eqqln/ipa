@@ -1,7 +1,38 @@
 #import "IMEHandwriting.h"
 #import "IMEEngine.h"
+#include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
-static NSInteger const kIMEGrid = 20;
+static NSInteger const kIMEGrid = 24;
+static NSInteger const kIMEHistBins = 8;
+
+/* 8 方向梯度直方图：打印体模板与手写笔画共用的形状特征，
+   纯距离变换会把「你」错认成「肯」这类轮廓相近的字，方向分布能拉开差距 */
+static void imeGradientHist(const float *ink, NSInteger G, double *hist) {
+    for (int b = 0; b < kIMEHistBins; b++) hist[b] = 0.0;
+    for (NSInteger y = 1; y < G - 1; y++) {
+        for (NSInteger x = 1; x < G - 1; x++) {
+            NSInteger i = y * G + x;
+            if (ink[i] <= 0.5f) continue;
+            double gx = (double)ink[i + 1] - (double)ink[i - 1];
+            double gy = (double)ink[i + G] - (double)ink[i - G];
+            double mag = hypot(gx, gy);
+            if (mag < 0.01) continue;
+            double ang = atan2(gy, gx) + M_PI;
+            int bin = (int)floor(ang / (2.0 * M_PI) * kIMEHistBins);
+            if (bin < 0) bin = 0;
+            if (bin >= kIMEHistBins) bin = (int)kIMEHistBins - 1;
+            hist[bin] += mag;
+        }
+    }
+    double sum = 0.0;
+    for (int b = 0; b < kIMEHistBins; b++) sum += hist[b];
+    if (sum > 0.0) {
+        for (int b = 0; b < kIMEHistBins; b++) hist[b] /= sum;
+    }
+}
 
 static void imeDistanceTransform(const float *ink, float *dist, NSInteger G) {
     NSInteger N = G * G;
@@ -146,11 +177,14 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         NSArray<NSNumber *> *bits = imeRenderGlyph(ch, G);
         float *ink = (float *)malloc((size_t)N * sizeof(float));
         float *dist = (float *)malloc((size_t)N * sizeof(float));
+        double hist[kIMEHistBins];
         for (NSInteger i = 0; i < N; i++) ink[i] = bits[i].floatValue;
         imeDistanceTransform(ink, dist, G);
+        imeGradientHist(ink, G, hist);
         [arr addObject:@{@"ch": ch,
                          @"ink": [NSData dataWithBytes:ink length:(size_t)N * sizeof(float)],
-                         @"dist": [NSData dataWithBytes:dist length:(size_t)N * sizeof(float)]}];
+                         @"dist": [NSData dataWithBytes:dist length:(size_t)N * sizeof(float)],
+                         @"hist": [NSData dataWithBytes:hist length:sizeof(hist)]}];
         free(ink); free(dist);
     }
     self.templates = arr;
@@ -176,11 +210,15 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     NSInteger uCount = 0;
     for (NSInteger i = 0; i < N; i++) if (uInk[i] > 0.5f) uCount++;
     if (uCount < 2) { free(uInk); free(uDist); return @[]; }
+    double uHist[kIMEHistBins];
+    imeGradientHist(uInk, G, uHist);
 
     NSMutableArray<NSDictionary *> *scored = [NSMutableArray arrayWithCapacity:self.templates.count];
-    for (NSDictionary *tpl in self.templates) {
+    for (NSInteger ti = 0; ti < (NSInteger)self.templates.count; ti++) {
+        NSDictionary *tpl = self.templates[ti];
         const float *tInk = ((NSData *)tpl[@"ink"]).bytes;
         const float *tDist = ((NSData *)tpl[@"dist"]).bytes;
+        const double *tHist = ((NSData *)tpl[@"hist"]).bytes;
         double a = 0, b = 0;
         NSInteger tCount = 0, inter = 0, uni = 0;
         for (NSInteger i = 0; i < N; i++) {
@@ -194,7 +232,10 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         a /= (double)uCount;
         b /= (double)tCount;
         double iou = uni > 0 ? (double)inter / (double)uni : 0;
-        double score = a * 0.55 + b * 0.45 + (1.0 - iou) * 1.2;
+        double histDiff = 0.0;
+        for (int k = 0; k < kIMEHistBins; k++) histDiff += fabs(uHist[k] - tHist[k]);
+        double freqBonus = ti < 300 ? 0.18 * (1.0 - (double)ti / 300.0) : 0.0;
+        double score = a * 0.55 + b * 0.45 + (1.0 - iou) * 1.2 + histDiff * 2.6 - freqBonus;
         [scored addObject:@{@"c": tpl[@"ch"], @"s": @(score)}];
     }
     free(uInk); free(uDist);

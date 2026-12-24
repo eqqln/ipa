@@ -88,6 +88,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) NSDate *recentCommitTime;
 @property (nonatomic, assign) NSInteger modeHoldToken;
 @property (nonatomic, assign) BOOL modeHoldConfirmed;
+@property (nonatomic, copy) NSString *pinyinChoice;
+@property (nonatomic, strong) NSArray<NSString *> *pinyinOptions;
 @property (nonatomic, assign) NSInteger modePendingIndex;
 @property (nonatomic, strong) UIView *modeToast;
 @end
@@ -809,7 +811,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.composing.length > 0) {
         NSString *display = [self composingDisplayText];
         UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
-        lab.text = display;
+        lab.text = self.pinyinChoice.length ? self.pinyinChoice : display;
         lab.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
         lab.textColor = sk.accent;
         [sv addSubview:lab];
@@ -823,6 +825,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [clear addTarget:self action:@selector(clearComposing) forControlEvents:UIControlEventTouchUpInside];
         [sv addSubview:clear];
         x += 52;
+
+        // 拼音自选：同键多读音时给出可选拼音（326 → fa / da），点哪个就出哪个读音的同音字
+        if (self.pinyinOptions.count > 1) {
+            for (NSString *opt in self.pinyinOptions) {
+                BOOL chosen = [opt isEqualToString:self.pinyinChoice];
+                UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+                chip.frame = CGRectMake(x, 5, 42, h - 10);
+                [chip setTitle:opt forState:UIControlStateNormal];
+                chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+                [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+                chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
+                chip.layer.cornerRadius = 5;
+                chip.layer.borderWidth = 1;
+                chip.layer.borderColor = [sk.accent CGColor];
+                objc_setAssociatedObject(chip, "ime_pinyin", opt, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                [chip addTarget:self action:@selector(tapPinyinChoice:) forControlEvents:UIControlEventTouchUpInside];
+                [sv addSubview:chip];
+                x += 46;
+            }
+        }
 
         if (self.abcSelectMode) {
             UILabel *abcHint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
@@ -853,7 +875,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             hint.text = (self.mode == IMEKeyboardModeNumeric9)
                 ? @"数字九键 · 纯数字输入"
                 : ((self.mode == IMEKeyboardModeEnglish26)
-                    ? @"English · 26 Key"
+                    ? @"English · 命令联想，回车补全上屏"
                     : [NSString stringWithFormat:@"极跃输入法 · %@", sk.name]);
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
@@ -880,6 +902,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     sv.contentOffset = CGPointZero;
 }
 
+- (void)tapPinyinChoice:(UIButton *)sender {
+    NSString *py = objc_getAssociatedObject(sender, "ime_pinyin");
+    if (py.length == 0) return;
+    self.pinyinChoice = [py isEqualToString:self.pinyinChoice] ? nil : py;
+    [self reloadCandidates];
+}
+
 - (void)tapPrediction:(UIButton *)sender {
     NSString *w = objc_getAssociatedObject(sender, "ime_word");
     if (w.length == 0) return;
@@ -902,8 +931,58 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self reloadCandidates];
 }
 
+- (NSString *)currentEnglishPrefix {
+    NSString *before = self.textDocumentProxy.documentContextBeforeInput ?: @"";
+    NSUInteger end = 0;
+    for (NSInteger i = (NSInteger)before.length - 1; i >= 0; i--) {
+        unichar c = [before characterAtIndex:(NSUInteger)i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) end++;
+        else break;
+        if (end >= 24) break;
+    }
+    if (end == 0) return @"";
+    return [before substringFromIndex:before.length - end];
+}
+
+- (void)commitCommand:(NSString *)cmd {
+    if (cmd.length == 0) return;
+    NSString *prefix = [self currentEnglishPrefix];
+    for (NSUInteger i = 0; i < prefix.length; i++) [self.textDocumentProxy deleteBackward];
+    [self.textDocumentProxy insertText:cmd];
+    [self reloadCandidates];
+}
+
 - (void)reloadCandidates {
     self.selectedCandidateIndex = 0;
+    if (self.mode == IMEKeyboardModeEnglish26) {
+        self.pinyinChoice = nil;
+        self.pinyinOptions = @[];
+        self.sentenceCandidates = @[];
+        self.candidates = [[IMEEngine shared] commandSuggestionsForInput:[self currentEnglishPrefix] limit:16];
+        [self layoutSentenceBar];
+        [self layoutCandidateBar];
+        [self layoutTopBar];
+        return;
+    }
+    if (self.candidateSource != IMECandidateSourcePinyin || self.composing.length == 0) {
+        self.pinyinChoice = nil;
+        self.pinyinOptions = @[];
+    } else {
+        self.pinyinOptions = [[IMEEngine shared] pinyinOptionsForInput:self.composing limit:8];
+        if (self.pinyinChoice.length && ![self.pinyinOptions containsObject:self.pinyinChoice]) {
+            self.pinyinChoice = nil;
+        }
+    }
+    if (self.pinyinChoice.length) {
+        // 拼音自选：点顶栏 fa / da 后，下面只出这一读音的同音单字（fa → 法 / 发 / 罚…）
+        self.sentenceCandidates = @[];
+        self.candidates = [[IMEEngine shared] charactersForPinyin:self.pinyinChoice limit:60];
+        [self layoutSentenceBar];
+        [self layoutCandidateBar];
+        [self layoutTopBar];
+        if (self.phraseEditorBar) [self showPhraseEditor];
+        return;
+    }
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
         NSString *ctx = [self currentContext];
         self.sentenceCandidates = [[IMEEngine shared] sentenceCandidatesForInput:self.composing
@@ -1606,6 +1685,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)tapCandidate:(UIButton *)sender {
     NSString *w = objc_getAssociatedObject(sender, "ime_word");
     if (w.length == 0) return;
+    if (self.mode == IMEKeyboardModeEnglish26) {
+        [self commitCommand:w];
+        return;
+    }
     if (self.candidateSource == IMECandidateSourceHandwriting) {
         [self commitText:w];
         [self.handwritingView clearAll];
@@ -1719,6 +1802,35 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         return;
     }
     [self hideExpandedCandidates];
+    // 拼音自选上屏：点顶栏 fa 后选中「法」，只消耗 fa 对应的按键，余下按键继续拼
+    if (self.pinyinChoice.length && word.length == 1 &&
+        self.candidateSource == IMECandidateSourcePinyin) {
+        BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+        static const int t9map[26] = {2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,7,8,8,8,9,9,9,9};
+        NSString *consume = self.pinyinChoice;
+        if (t9) {
+            NSMutableString *digits = [NSMutableString string];
+            NSString *low = [self.pinyinChoice lowercaseString];
+            for (NSInteger i = 0; i < low.length; i++) {
+                unichar c = [low characterAtIndex:i];
+                if (c >= 'a' && c <= 'z') [digits appendFormat:@"%d", t9map[c - 'a']];
+            }
+            consume = digits;
+        }
+        NSString *ctx = [self currentContext];
+        [self.textDocumentProxy insertText:word];
+        [[IMEEngine shared] learnSelection:word forInput:self.pinyinChoice];
+        if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+        [[IMEStore shared] flush];
+        self.pinyinChoice = nil;
+        NSMutableString *rest = [self.composing mutableCopy];
+        if (consume.length <= rest.length) [rest deleteCharactersInRange:NSMakeRange(0, consume.length)];
+        self.composing = rest.length ? [rest copy] : @"";
+        self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
+        [self reloadCandidates];
+        [self reloadPredictions];
+        return;
+    }
     // 词组分段上屏：整句没有完整命中时，点「你好」只上屏这一词组，
     // 消耗对应按键，余下按键继续拼「吃饭了吗」，不会直接掉回单字
     if (self.candidateSource == IMECandidateSourcePinyin) {
@@ -1800,6 +1912,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.mode != IMEKeyboardModeHandwriting) return;
     self.candidateSource = IMECandidateSourceHandwriting;
     self.candidates = [self.handwritingView recognizeCandidatesWithLimit:10];
+    self.sentenceCandidates = @[];
+    [self layoutSentenceBar];
     [self layoutCandidateBar];
 }
 
@@ -2207,6 +2321,10 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         return;
     }
     if (tag == 2005) {
+        if (self.mode == IMEKeyboardModeEnglish26 && self.candidates.count > 0) {
+            [self commitCommand:self.candidates[MIN(self.selectedCandidateIndex, self.candidates.count - 1)]];
+            return;
+        }
         // 回车上屏全拼：打「信息」顶栏 xin xi，按回车直接把 xinxi 写进输入框（与主流输入法一致）
         if (self.composing.length > 0 &&
             (self.mode == IMEKeyboardModeChinese9 || self.mode == IMEKeyboardModeChinese26)) {
@@ -2333,6 +2451,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         if (self.phraseEditMode) [self appendPhraseEditText:out];
         else [self.textDocumentProxy insertText:out];
         if (self.shiftOn) { self.shiftOn = NO; [self rebuildKeys]; }
+        if (self.mode == IMEKeyboardModeEnglish26) [self reloadCandidates];
         [self reloadPredictions];
         return;
     }
@@ -2359,6 +2478,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     } else {
         [self.textDocumentProxy deleteBackward];
         [self resetRecentSentence];
+        if (self.mode == IMEKeyboardModeEnglish26) [self reloadCandidates];
         [self reloadPredictions];
     }
 }
