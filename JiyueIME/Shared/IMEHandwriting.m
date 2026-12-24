@@ -51,7 +51,7 @@ static NSArray<NSNumber *> *imeRenderGlyph(NSString *ch, NSInteger G) {
     uint8_t *raw = CGBitmapContextGetData(bmp);
     if (raw) {
         for (NSInteger i = 0; i < G * G; i++) {
-            bits[i] = @(raw[i] < 175 ? 1 : 0);
+            bits[i] = @(raw[i] < 200 ? 1 : 0);
         }
     }
     CGContextRelease(bmp);
@@ -175,7 +175,7 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 
     NSInteger uCount = 0;
     for (NSInteger i = 0; i < N; i++) if (uInk[i] > 0.5f) uCount++;
-    if (uCount < 3) { free(uInk); free(uDist); return @[]; }
+    if (uCount < 2) { free(uInk); free(uDist); return @[]; }
 
     NSMutableArray<NSDictionary *> *scored = [NSMutableArray arrayWithCapacity:self.templates.count];
     for (NSDictionary *tpl in self.templates) {
@@ -241,25 +241,43 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 - (NSArray<NSArray<NSArray<NSValue *> *> *> *)characterStrokes {
     NSMutableArray *out = [NSMutableArray array];
     for (NSMutableArray *slot in self.slots) {
-        if (slot.count == 0) continue;
         NSMutableArray *copy = [NSMutableArray array];
-        for (NSMutableArray<NSValue *> *st in slot) [copy addObject:[st copy]];
-        [out addObject:copy];
+        for (NSMutableArray<NSValue *> *st in slot) {
+            if (st.count == 0) continue;
+            [copy addObject:[st copy]];
+        }
+        if (copy.count) [out addObject:copy];
     }
     return out;
 }
 
+- (BOOL)imeSlot:(NSArray<NSArray<NSValue *> *> *)slot nearPoint:(CGPoint)p {
+    CGFloat minX = CGFLOAT_MAX, minY = CGFLOAT_MAX, maxX = -CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
+    for (NSArray<NSValue *> *st in slot) {
+        for (NSValue *v in st) {
+            CGPoint q = v.CGPointValue;
+            minX = MIN(minX, q.x); minY = MIN(minY, q.y);
+            maxX = MAX(maxX, q.x); maxY = MAX(maxY, q.y);
+        }
+    }
+    if (minX > maxX) return NO;
+    CGFloat padX = MAX(36.0, self.bounds.size.width * 0.09);
+    CGFloat padY = MAX(28.0, self.bounds.size.height * 0.12);
+    return p.x >= minX - padX && p.x <= maxX + padX &&
+           p.y >= minY - padY && p.y <= maxY + padY;
+}
+
 - (void)clearAll {
     [self.slots removeAllObjects];
-    [self.currentStroke removeAllObjects];
+    self.currentStroke = nil;
     self.lastLift = nil;
     [self setNeedsDisplay];
     if (self.onStrokesChanged) self.onStrokesChanged();
 }
 
 - (void)deleteLastChar {
-    if (self.currentStroke.count) [self.currentStroke removeAllObjects];
-    else if (self.slots.count) [self.slots removeLastObject];
+    self.currentStroke = nil;
+    if (self.slots.count) [self.slots removeLastObject];
     [self setNeedsDisplay];
     if (self.onStrokesChanged) self.onStrokesChanged();
 }
@@ -297,18 +315,21 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     UITouch *t = touches.anyObject;
     CGPoint p = [t locationInView:self];
     NSDate *now = [NSDate date];
-    BOOL newSlot = YES;
+    // 同一字的连续笔画必须落进同一个 slot；按落笔位置 + 1.2 秒间隔判断，
+    // 避免写「你」时被拆成多个字，也避免新起一笔把上一笔清空
+    BOOL sameSlot = NO;
     if (self.slots.count > 0 && self.slots.count < 4 && self.lastLift &&
-        [now timeIntervalSinceDate:self.lastLift] < 0.35) {
-        newSlot = NO;
+        [now timeIntervalSinceDate:self.lastLift] < 1.2 &&
+        [self imeSlot:self.slots.lastObject nearPoint:p]) {
+        sameSlot = YES;
     }
-    if (newSlot) {
+    if (!sameSlot) {
         if (self.slots.count >= 4) [self.slots removeObjectAtIndex:0];
         [self.slots addObject:[NSMutableArray array]];
     }
-    [self.currentStroke removeAllObjects];
-    [self.currentStroke addObject:[NSValue valueWithCGPoint:p]];
-    [self.slots.lastObject addObject:self.currentStroke];
+    NSMutableArray<NSValue *> *stroke = [NSMutableArray arrayWithObject:[NSValue valueWithCGPoint:p]];
+    self.currentStroke = stroke;
+    [self.slots.lastObject addObject:stroke];
     [self setNeedsDisplay];
 }
 
@@ -321,9 +342,14 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     self.lastLift = [NSDate date];
-    [self.currentStroke removeAllObjects];
+    // 完成的笔画留在 slot 里，只断开 currentStroke 引用，绝不清空已画内容
+    self.currentStroke = nil;
     [self setNeedsDisplay];
     if (self.onStrokesChanged) self.onStrokesChanged();
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
 }
 
 - (void)drawRect:(CGRect)rect {

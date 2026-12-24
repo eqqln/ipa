@@ -112,6 +112,8 @@ zip -qry JiyueIME.ipa Payload
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.jiyue.ime2026.full.keyboard' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 极跃输入法·完全访问' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Set :NSExtension:NSExtensionAttributes:RequestsOpenAccess true' "$EXT_PLIST"
+/usr/libexec/PlistBuddy -c 'Delete :NSMicrophoneUsageDescription' "$EXT_PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Delete :NSSpeechRecognitionUsageDescription' "$EXT_PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string 极跃输入法需要麦克风权限，用于在键盘内直接语音输入' "$EXT_PLIST"
 /usr/libexec/PlistBuddy -c 'Add :NSSpeechRecognitionUsageDescription string 极跃输入法使用语音识别，把说的话直接转成文字，不离开当前应用' "$EXT_PLIST"
 FULL_HOST="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"

@@ -57,13 +57,22 @@
         return;
     }
 
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryRecord error:nil];
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryRecord
+                    mode:AVAudioSessionModeMeasurement
+                 options:AVAudioSessionCategoryOptionDuckOthers
+                   error:nil];
+    [session setActive:YES withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 
     AVAudioEngine *engine = [AVAudioEngine new];
     self.engine = engine;
     SFSpeechAudioBufferRecognitionRequest *req = [SFSpeechAudioBufferRecognitionRequest new];
     req.shouldReportPartialResults = YES;
     if ([req respondsToSelector:@selector(setTaskHint:)]) req.taskHint = SFSpeechRecognitionTaskHintDictation;
+    // 键盘扩展内优先走设备端识别，免去联网受限导致的静默失败
+    if (@available(iOS 16.0, *)) {
+        if (rec.supportsOnDeviceRecognition) req.requiresOnDeviceRecognition = YES;
+    }
     self.request = req;
 
     AVAudioInputNode *node = engine.inputNode;
@@ -129,6 +138,9 @@
     }
     self.request = nil;
     self.task = nil;
+    [[AVAudioSession sharedInstance] setActive:NO
+                                   withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                         error:nil];
 }
 
 @end

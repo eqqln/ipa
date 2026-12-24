@@ -21,7 +21,8 @@ typedef NS_ENUM(NSInteger, IMEKeyboardMode) {
     IMEKeyboardModeHandwriting,
     IMEKeyboardModeVoice,
     IMEKeyboardModeNumbers,
-    IMEKeyboardModeSymbols
+    IMEKeyboardModeSymbols,
+    IMEKeyboardModeNumeric9
 };
 
 typedef NS_ENUM(NSInteger, IMECandidateSource) {
@@ -335,6 +336,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     else if (compact) base = landscape ? 190.0 : 256.0;
     else if (wide) base = landscape ? 210.0 : 300.0;
     else base = landscape ? 200.0 : 286.0;
+    // 手写模式额外加高，画布不再又小又矮
+    if (self.mode == IMEKeyboardModeHandwriting) base += landscape ? 44.0 : 68.0;
     return MAX(180.0, MIN(520.0, base + [IMEStore shared].keyboardHeightOffset));
 }
 
@@ -740,6 +743,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (void)reloadPredictions {
+    if (self.mode == IMEKeyboardModeNumeric9) {
+        self.predictions = @[];
+        [self layoutTopBar];
+        return;
+    }
     if (self.composing.length > 0) {
         self.predictions = @[];
     } else {
@@ -816,9 +824,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
-            hint.text = (self.mode == IMEKeyboardModeEnglish26)
-                ? @"English · 26 Key"
-                : [NSString stringWithFormat:@"极跃输入法 · %@", sk.name];
+            hint.text = (self.mode == IMEKeyboardModeNumeric9)
+                ? @"数字九键 · 纯数字输入"
+                : ((self.mode == IMEKeyboardModeEnglish26)
+                    ? @"English · 26 Key"
+                    : [NSString stringWithFormat:@"极跃输入法 · %@", sk.name]);
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
@@ -1735,13 +1745,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (!self.voiceStatusLabel) return;
     IMESkin *sk = [IMESkin shared];
     self.voiceStatusLabel.textColor = sk.accent;
+    [self.voiceToggleButton setTitle:self.voiceRecording ? @"停止录音" : @"开始录音" forState:UIControlStateNormal];
+    self.voiceToggleButton.backgroundColor = sk.accent;
+    self.voiceToggleButton.enabled = YES;
     if (!self.hasFullAccess) {
-        self.voiceStatusLabel.text = @"语音输入需开启「允许完全访问」：设置→通用→键盘→极跃输入法";
-        self.voiceToggleButton.enabled = NO;
-        self.voiceCommitButton.enabled = self.voiceText.length > 0;
+        self.voiceStatusLabel.text = @"语音需「允许完全访问」：请装「极跃输入法·完全访问」版，或在 设置→通用→键盘→极跃输入法 中开启";
+        self.voiceTextLabel.text = @"开启完全访问后即可在键盘内直接语音转文字";
+        self.voiceTextLabel.textColor = [UIColor colorWithRed:0.55 green:0.58 blue:0.63 alpha:1.0];
+        self.voiceCommitButton.enabled = NO;
         return;
     }
-    self.voiceToggleButton.enabled = YES;
     self.voiceStatusLabel.text = self.voiceRecording ? @"正在聆听，请说话…" :
         (self.voiceText.length ? @"识别完成，点「上屏」插入" : @"点「开始录音」在键盘内语音输入");
     self.voiceTextLabel.text = self.voiceText.length ? self.voiceText : @"识别结果会显示在这里";
@@ -1849,11 +1862,12 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         panel.backgroundColor = sk.barBg;
         [box addSubview:panel];
 
-        self.voiceStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 6, W - 32, 20)];
-        self.voiceStatusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        self.voiceStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 4, W - 32, 34)];
+        self.voiceStatusLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        self.voiceStatusLabel.numberOfLines = 2;
         [panel addSubview:self.voiceStatusLabel];
 
-        self.voiceTextLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 28, W - 32, MAX(18, ph - 74))];
+        self.voiceTextLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 40, W - 32, MAX(18, ph - 86))];
         self.voiceTextLabel.font = [UIFont systemFontOfSize:16];
         self.voiceTextLabel.numberOfLines = 0;
         [panel addSubview:self.voiceTextLabel];
@@ -1880,6 +1894,29 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 
         [self updateVoiceUI];
         [self drawBottomRowY:(H - rowH) rowH:rowH handwriting:NO];
+        return;
+    }
+
+    if (self.mode == IMEKeyboardModeNumeric9) {
+        // 左下「123」直达纯数字九键：只有 1~9、0、清空、删除，不掺字母、英文和标点
+        IMEBottomMetrics bm = imeBottomMetrics(W, gap, side);
+        CGFloat colW = (bm.periodRight - side - 2 * gap) / 3.0;
+        NSArray<NSArray<NSString *> *> *rows = @[
+            @[@"1", @"2", @"3", @"清空"],
+            @[@"4", @"5", @"6", @"0"],
+            @[@"7", @"8", @"9", @"删除"]
+        ];
+        for (NSInteger r = 0; r < 3; r++) {
+            CGFloat y = topGap + r * (rowH + gap);
+            NSArray<NSString *> *row = rows[r];
+            for (NSInteger c = 0; c < 3; c++) {
+                [self makeKey:row[c] frame:CGRectMake(side + c * (colW + gap), y, colW, rowH)
+                     special:NO tag:1000 + c];
+            }
+            [self makeKey:row[3] frame:CGRectMake(bm.returnX, y, bm.returnW, rowH)
+                 special:YES tag:1003];
+        }
+        [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
         return;
     }
 
@@ -1999,7 +2036,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 
 - (void)tapVoiceToggle {
     if (!self.hasFullAccess) {
-        self.voiceStatusLabel.text = @"请先开启「允许完全访问」后再使用键盘内语音输入";
+        [self updateVoiceUI];
         return;
     }
     if (self.voiceRecording) [self stopVoice];
@@ -2034,7 +2071,9 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         return;
     }
     if (tag == 2002) {
-        [self setMode:self.mode == IMEKeyboardModeNumbers ? IMEKeyboardModeChinese9 : IMEKeyboardModeNumbers];
+        [self setMode:self.mode == IMEKeyboardModeNumeric9
+                      ? (self.lastChineseMode ?: IMEKeyboardModeChinese9)
+                      : IMEKeyboardModeNumeric9];
         return;
     }
     if ([t isEqualToString:@"清空"]) {
@@ -2075,6 +2114,21 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         return;
     }
     if (tag == 2005) {
+        // 回车上屏全拼：打「信息」顶栏 xin xi，按回车直接把 xinxi 写进输入框（与主流输入法一致）
+        if (self.composing.length > 0 &&
+            (self.mode == IMEKeyboardModeChinese9 || self.mode == IMEKeyboardModeChinese26)) {
+            NSString *disp = [self composingDisplayText] ?: @"";
+            NSString *letters = [[disp componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                                 componentsJoinedByString:@""];
+            if (letters.length == 0) letters = self.composing;
+            if (self.phraseEditMode) [self appendPhraseEditText:letters];
+            else [self.textDocumentProxy insertText:letters];
+            [self clearComposing];
+            self.abcSelectMode = NO;
+            [self resetRecentSentence];
+            [self reloadPredictions];
+            return;
+        }
         if ((self.composing.length > 0 || self.candidateSource == IMECandidateSourceHandwriting) && self.candidates.count) {
             [self tapCandidateAtIndex:self.selectedCandidateIndex];
         } else if (self.phraseEditMode) {
@@ -2137,6 +2191,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 
     // 数字直选候选（九键的数字用于拼音输入，改由长按数字选词）
     if (self.candidates.count > 0 && self.mode != IMEKeyboardModeChinese9 &&
+        self.mode != IMEKeyboardModeNumeric9 &&
         t.length == 1 && [t characterAtIndex:0] >= '1' && [t characterAtIndex:0] <= '9') {
         NSInteger idx = (NSInteger)([t characterAtIndex:0] - '1');
         if (idx < (NSInteger)self.candidates.count) {
@@ -2153,7 +2208,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         }
     }
 
-    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
+    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols ||
+        self.mode == IMEKeyboardModeNumeric9) {
         if (self.phraseEditMode) [self appendPhraseEditText:t];
         else [self.textDocumentProxy insertText:t];
         [self resetRecentSentence];
