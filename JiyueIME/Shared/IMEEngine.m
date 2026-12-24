@@ -403,7 +403,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         const char *sufC = suffix.UTF8String;
         for (int i = 0; i < self.bigramCount; i++) {
             if (strcmp(self.bigrams[i].prev, sufC) != 0) continue;
-            double score = 100000000.0 + (double)(7 - L) * 10000000.0 + (double)self.bigrams[i].weight * 1000.0;
+            // 后缀越长越精确：整句接续（如「我想你了」→「你在干嘛」）必须压过单字泛联想
+            double score = 100000000.0 + (double)L * 10000000.0 + (double)self.bigrams[i].weight * 1000.0;
             [items addObject:@{@"w": [NSString stringWithUTF8String:self.bigrams[i].next], @"s": @(score)}];
         }
     }
