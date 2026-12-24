@@ -3,13 +3,10 @@
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
-#import "IMEDiag.h"
 
 @interface ViewController () <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UILabel *statsLabel;
-@property (nonatomic, strong) UILabel *diagLabel;
-@property (nonatomic, strong) UILabel *diagDetailLabel;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) NSArray<NSDictionary *> *rows;
@@ -39,8 +36,6 @@
 
     [self buildUI];
     [self refresh];
-    [[IMEDiag shared] logEvent:@"host_launch" info:nil];
-    [[IMEDiag shared] report:@"host_launch" role:@"host" extra:nil synchronous:NO];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -138,51 +133,6 @@
         openSettings.titleLabel.font = [UIFont boldSystemFontOfSize:13];
         [openSettings addTarget:self action:@selector(openSettings) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:openSettings];
-        cy += 42;
-
-        CGRect f = card.frame;
-        f.size.height = cy;
-        card.frame = f;
-    }
-
-    // 2. 键盘安装自检
-    {
-        UIView *card = [self cardAtTop:y height:10];
-        CGFloat cy = 12;
-        UILabel *dt = [self labelWithText:@"键盘安装自检（重签后核对）"
-                                    font:[UIFont boldSystemFontOfSize:16]
-                                   color:[UIColor labelColor] lines:1];
-        dt.frame = CGRectMake(ip, cy, innerW, 24);
-        [card addSubview:dt];
-        cy += 30;
-
-        self.diagLabel = [self labelWithText:@""
-                                       font:[UIFont systemFontOfSize:11.5]
-                                      color:[UIColor secondaryLabelColor] lines:0];
-        self.diagLabel.frame = CGRectMake(ip, cy, innerW, 70);
-        [card addSubview:self.diagLabel];
-        cy += 82;
-
-        self.diagDetailLabel = [self labelWithText:@""
-                                             font:[UIFont systemFontOfSize:11]
-                                            color:[UIColor secondaryLabelColor] lines:0];
-        self.diagDetailLabel.frame = CGRectMake(ip, cy, innerW, 70);
-        [card addSubview:self.diagDetailLabel];
-        cy += 82;
-
-        UIButton *uploadDiag = [UIButton buttonWithType:UIButtonTypeSystem];
-        uploadDiag.frame = CGRectMake(ip, cy, 170, 32);
-        [uploadDiag setTitle:@"立即上报后台诊断" forState:UIControlStateNormal];
-        uploadDiag.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        [uploadDiag addTarget:self action:@selector(uploadDiagnostics) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:uploadDiag];
-
-        UIButton *copyDiag = [UIButton buttonWithType:UIButtonTypeSystem];
-        copyDiag.frame = CGRectMake(ip + 178, cy, 140, 32);
-        [copyDiag setTitle:@"复制诊断 JSON" forState:UIControlStateNormal];
-        copyDiag.titleLabel.font = [UIFont systemFontOfSize:13];
-        [copyDiag addTarget:self action:@selector(copyDiagnostics) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:copyDiag];
         cy += 42;
 
         CGRect f = card.frame;
@@ -316,32 +266,7 @@
     self.scroll.contentSize = CGSizeMake(CGRectGetWidth(self.view.bounds), y + 24);
 }
 
-- (NSString *)keyboardDiagnostics {
-    NSString *hostID = [[NSBundle mainBundle] bundleIdentifier] ?: @"未知";
-    NSString *appex = [[NSBundle mainBundle] pathForResource:@"JiyueKeyboard"
-                                                    ofType:@"appex"
-                                               inDirectory:@"PlugIns"];
-    NSString *os = [UIDevice currentDevice].systemVersion;
-    if (appex.length == 0) {
-        return [NSString stringWithFormat:@"宿主：%@\n键盘扩展：未嵌入（签名工具丢掉了 PlugIns）\n系统：iOS %@", hostID, os];
-    }
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appex stringByAppendingPathComponent:@"Info.plist"]];
-    NSString *extID = info[@"CFBundleIdentifier"] ?: @"未知";
-    NSString *point = info[@"NSExtension"][@"NSExtensionPointIdentifier"] ?: @"未知";
-    NSString *cls = info[@"NSExtension"][@"NSExtensionPrincipalClass"] ?: @"未知";
-    NSString *minOS = info[@"MinimumOSVersion"] ?: @"未知";
-    BOOL prefixOK = [extID hasPrefix:[hostID stringByAppendingString:@"."]];
-    BOOL pointOK = [point isEqualToString:@"com.apple.keyboard-service"];
-    BOOL binOK = [[NSFileManager defaultManager] fileExistsAtPath:[appex stringByAppendingPathComponent:@"JiyueKeyboard"]];
-    return [NSString stringWithFormat:
-            @"宿主：%@\n扩展：%@\n注册点：%@ %@  入口：%@\n最低系统：%@  二进制：%@  前缀：%@\n系统：iOS %@",
-            hostID, extID, point, pointOK ? @"✓" : @"✗", cls,
-            minOS, binOK ? @"✓" : @"✗", prefixOK ? @"匹配 ✓" : @"不匹配 ✗", os];
-}
-
 - (void)refresh {
-    self.diagLabel.text = [self keyboardDiagnostics];
-    self.diagDetailLabel.text = [[IMEDiag shared] summaryText];
     IMEEngine *eng = [IMEEngine shared];
     NSDictionary *s = [eng stats];
     self.statsLabel.text = [NSString stringWithFormat:
@@ -350,19 +275,6 @@
         [s[@"appGroup"] boolValue] ? @"App Group 共享（与键盘实时同步）" : @"键盘独立容器（记忆持久保留）"];
 
     CGFloat innerW = MAX(120, CGRectGetWidth(self.view.bounds) - 2 * self.cardSide - 2 * self.innerPad);
-
-    CGFloat dh = [self heightForLabel:self.diagLabel width:innerW];
-    CGRect df = self.diagLabel.frame;
-    df.size.height = MAX(70, dh);
-    self.diagLabel.frame = df;
-    CGFloat ddh = [self heightForLabel:self.diagDetailLabel width:innerW];
-    CGRect ddf = self.diagDetailLabel.frame;
-    ddf.size.height = MAX(70, ddh);
-    self.diagDetailLabel.frame = ddf;
-    UIView *diagCard = self.diagLabel.superview;
-    CGRect dcf = diagCard.frame;
-    dcf.size.height = CGRectGetMaxY(ddf) + 42;
-    diagCard.frame = dcf;
 
     CGFloat sh = [self heightForLabel:self.statsLabel width:innerW];
     CGRect sf = self.statsLabel.frame;
@@ -411,24 +323,6 @@
             b.titleLabel.font = [UIFont systemFontOfSize:11 weight:active ? UIFontWeightSemibold : UIFontWeightRegular];
         }
     }
-}
-
-- (void)uploadDiagnostics {
-    NSDictionary *res = [[IMEDiag shared] reportSync:@"host_manual" role:@"host" extra:nil];
-    [self refresh];
-    if ([res[@"code"] respondsToSelector:@selector(intValue)] && [res[@"code"] intValue] == 0) {
-        [self toast:[NSString stringWithFormat:@"上报成功：%@", res[@"data"][@"id"] ?: @"已记录"]];
-    } else {
-        [self toast:[NSString stringWithFormat:@"上报返回：%@", res[@"error"] ?: [res description]]];
-    }
-}
-
-- (void)copyDiagnostics {
-    NSDictionary *snap = [[IMEDiag shared] snapshotForRole:@"host"];
-    NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:NSJSONWritingPrettyPrinted error:nil];
-    if (!data) { [self toast:@"诊断数据生成失败"]; return; }
-    [UIPasteboard generalPasteboard].string = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    [self toast:@"完整诊断 JSON 已复制"];
 }
 
 - (void)openSettings {
