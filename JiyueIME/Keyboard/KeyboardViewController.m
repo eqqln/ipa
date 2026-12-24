@@ -43,6 +43,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
 @property (nonatomic, strong) UIView *contentBg;
+@property (nonatomic, strong) UIView *panelBg;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
 @property (nonatomic, strong) UIButton *nextKeyboardButton;
 @property (nonatomic, strong) IMEHandwritingView *handwritingView;
@@ -107,21 +108,30 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.abcSelectMode = NO;
 
     self.view.backgroundColor = [UIColor clearColor];
-    self.view.clipsToBounds = YES;
-    self.view.layer.cornerRadius = 18.0;
-    self.view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    // 苹果 DTS 官方写法（thread/808167）：viewDidLoad 只创建、不激活；
-    // 等 viewWillAppear 之后在 updateViewConstraints 里激活一次，
-    // 避免 iOS 26 每次切换界面把 +228pt 虚高累加导致灰带翻倍
-    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
-    self.heightConstraint.priority = (UILayoutPriority)999;
-    self.heightConstraint.active = NO;
-
+    self.view.clipsToBounds = NO;
+    self.view.layer.cornerRadius = 0.0;
+    // iOS 26 可用键盘架构：根视图 self.view 不挂高度约束、不碰 self.view.superview；
+    // 999 高度约束挂在铺满根视图的子容器 contentBg 上，让系统 1000 容器约束优先决策，
+    // 系统收回虚高后根容器自动落到目标高度，毛玻璃背板同步缩回，不再出现满屏灰片
     self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
-    self.contentBg.layer.cornerRadius = 18.0;
-    self.contentBg.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    self.contentBg.clipsToBounds = YES;
+    self.contentBg.translatesAutoresizingMaskIntoConstraints = NO;
+    self.contentBg.backgroundColor = [UIColor clearColor];
     [self.view addSubview:self.contentBg];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.contentBg.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.contentBg.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.contentBg.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.contentBg.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+    ]];
+    self.heightConstraint = [self.contentBg.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
+    self.heightConstraint.priority = (UILayoutPriority)999;
+    self.heightConstraint.active = YES;
+
+    self.panelBg = [[UIView alloc] initWithFrame:CGRectZero];
+    self.panelBg.layer.cornerRadius = 18.0;
+    self.panelBg.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    self.panelBg.clipsToBounds = YES;
+    [self.view addSubview:self.panelBg];
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -168,9 +178,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
     if (self.heightConstraint) self.heightConstraint.constant = H;
-    self.contentBg.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.contentBg.frame = CGRectMake(0, 0, W, H);
-    [self.view addSubview:self.contentBg];
+    self.panelBg.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.panelBg.frame = CGRectMake(0, 0, W, H);
+    [self.view addSubview:self.panelBg];
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
     lab.text = @"极跃输入法 · 安全模式";
@@ -226,7 +236,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)applySkin {
     IMESkin *sk = [IMESkin shared];
     self.view.backgroundColor = [UIColor clearColor];
-    self.contentBg.backgroundColor = sk.keyboardBg;
+    self.contentBg.backgroundColor = [UIColor clearColor];
+    self.panelBg.backgroundColor = sk.keyboardBg;
     self.topScroll.backgroundColor = sk.barBg;
     self.candidateScroll.backgroundColor = sk.barBg;
     self.modeBar.backgroundColor = sk.specialKeyBg;
@@ -245,20 +256,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：viewWillAppear 后激活 999 约束一次，零灰条 + 上圆角
-
-/* 系统键盘背板（self.view.superview）默认直角，给宿主容器上左/上右做圆角，
-   让灰蒙蒙的键盘外框从左右直角变成 iOS 26 风格的圆角 */
-- (void)roundHostContainerCorners {
-    UIView *host = self.view.superview;
-    if (!host) return;
-    if (host.bounds.size.width < 200.0 || host.bounds.size.height < 100.0) return;
-    // 只处理键盘背板容器，避免误伤全屏窗口根视图
-    if (host.bounds.size.height > self.view.bounds.size.height + 140.0) return;
-    host.layer.cornerRadius = 18.0;
-    host.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    host.clipsToBounds = YES;
-}
+#pragma mark - 键盘高度：999 约束挂子容器，根视图与系统宿主容器零干涉
 
 - (BOOL)isLandscapeKeyboard {
     if (@available(iOS 13.0, *)) {
@@ -286,18 +284,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.viewWillAppearCalled = YES;
-    [self.view setNeedsUpdateConstraints];
     [self.view setNeedsLayout];
-}
-
-- (void)updateViewConstraints {
-    [super updateViewConstraints];
-    // viewWillAppear 之后才激活高度约束，且只激活一次，永不重写 constant
-    if (self.viewWillAppearCalled && self.heightConstraint && !self.heightConstraint.active) {
-        self.heightConstraint.constant = [self desiredKeyboardHeight];
-        self.heightConstraint.active = YES;
-    }
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -344,8 +331,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        [self roundHostContainerCorners];
-
         // 键面高度锁死在目标值，不要任何灰色过渡条，
         // 系统容器给虚高时整体贴底，键面绝不跟着膨胀
         CGFloat targetH = [self desiredKeyboardHeight];
@@ -360,7 +345,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         CGFloat y4 = y3 + self.modeBarHeight;
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
-        self.contentBg.frame = CGRectMake(0, bodyY, W, bodyH);
+        self.panelBg.frame = CGRectMake(0, bodyY, W, bodyH);
         self.topScroll.frame = CGRectMake(self.sidePad, bodyY, innerW, self.topBarHeight);
         self.candidateScroll.frame = CGRectMake(self.sidePad, bodyY + y1, innerW, self.candidateHeight);
         [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, bodyY + y2, innerW, 1.0);
