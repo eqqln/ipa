@@ -43,7 +43,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
-@property (nonatomic, strong) NSLayoutConstraint *inputViewConstraint;
 @property (nonatomic, strong) UIButton *nextKeyboardButton;
 @property (nonatomic, strong) IMEHandwritingView *handwritingView;
 @property (nonatomic, strong) UILabel *voiceStatusLabel;
@@ -63,8 +62,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL abcSelectMode;
 @property (nonatomic, assign) IMEKeyboardMode lastChineseMode;
 @property (nonatomic, assign) BOOL layingOut;
-@property (nonatomic, assign) BOOL viewWillAppearCalled;
-@property (nonatomic, assign) NSInteger heightNudgeCount;
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @end
 
@@ -108,9 +105,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.abcSelectMode = NO;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
+    self.view.clipsToBounds = YES;
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
     self.heightConstraint.priority = (UILayoutPriority)999;
     self.heightConstraint.active = YES;
+    [self syncHeightConstraint];
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -225,50 +224,21 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度协商
-
-/* iOS 26 键盘扩展里系统真正测量的是 inputView；self.view 默认是 0 尺寸的，需要手动铺到 inputView 上 */
-- (UIView *)canvasView {
-    UIView *iv = self.inputView;
-    if (iv && iv.bounds.size.width > 1) return iv;
-    return self.view;
-}
+#pragma mark - 键盘高度协商（单画布：系统只测量 self.view）
 
 - (BOOL)isLandscapeKeyboard {
-    UIWindowScene *ws = nil;
     if (@available(iOS 13.0, *)) {
-        ws = self.view.window.windowScene;
+        UIWindowScene *ws = self.view.window.windowScene;
+        if (ws && ws.interfaceOrientation != UIInterfaceOrientationUnknown) {
+            return UIInterfaceOrientationIsLandscape(ws.interfaceOrientation);
+        }
     }
-    if (ws) return UIInterfaceOrientationIsLandscape(ws.interfaceOrientation);
-    CGSize scr = [UIScreen mainScreen].bounds.size;
-    return scr.width > scr.height;
-}
-
-- (CGSize)canvasSize {
-    UIView *iv = self.inputView;
-    if (iv && iv.bounds.size.width > 1) return iv.bounds.size;
-    if (self.view.bounds.size.width > 1) return self.view.bounds.size;
-    return [UIScreen mainScreen].bounds.size;
-}
-
-- (void)syncCanvasFrame {
-    UIView *iv = self.inputView;
-    if (!iv || iv == self.view) return;
-    if (!self.view.superview) [iv addSubview:self.view];
-    CGRect b = iv.bounds;
-    if (b.size.width < 1) return;
-    CGRect f = self.view.frame;
-    if (fabs(f.size.width - b.size.width) > 0.5 || fabs(f.size.height - b.size.height) > 0.5) {
-        f.size = b.size;
-        self.view.frame = f;
-    }
-    self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    return NO;
 }
 
 - (CGFloat)desiredKeyboardHeight {
     CGSize scr = [UIScreen mainScreen].bounds.size;
     CGFloat devShort = MIN(scr.width, scr.height);
-    if (devShort <= 0) devShort = [self canvasSize].width;
     if (devShort <= 0) devShort = 390.0;
     BOOL landscape = [self isLandscapeKeyboard];
     BOOL compact = devShort < 370.0;
@@ -280,42 +250,45 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     return landscape ? 204.0 : kBaseKeyboardHeight;
 }
 
-- (void)forceHeightSync {
-    [self syncCanvasFrame];
-    UIView *target = [self canvasView];
+- (void)syncHeightConstraint {
     CGFloat desired = [self desiredKeyboardHeight];
     self.preferredContentSize = CGSizeMake(0, desired);
-    if (!self.heightConstraint || self.heightConstraint.firstItem != target) {
+    if (!self.heightConstraint || self.heightConstraint.firstItem != self.view) {
         if (self.heightConstraint) self.heightConstraint.active = NO;
-        self.heightConstraint = [target.heightAnchor constraintEqualToConstant:desired];
+        self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:desired];
         self.heightConstraint.priority = (UILayoutPriority)999;
         self.heightConstraint.active = YES;
+    } else if (fabs(self.heightConstraint.constant - desired) > 0.5) {
+        self.heightConstraint.constant = desired;
     }
-    if (self.heightConstraint.constant != desired) self.heightConstraint.constant = desired;
     if (!self.heightConstraint.active) self.heightConstraint.active = YES;
+    self.view.clipsToBounds = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.viewWillAppearCalled = YES;
-    [self forceHeightSync];
+    [self syncHeightConstraint];
     [self.view setNeedsUpdateConstraints];
     [self.view setNeedsLayout];
 }
 
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self syncHeightConstraint];
+    [self layoutAll];
+}
+
 - (void)updateViewConstraints {
     [super updateViewConstraints];
-    if (!self.viewWillAppearCalled) return;
-    [self forceHeightSync];
+    [self syncHeightConstraint];
 }
 
 - (void)layoutAll {
     if (self.layingOut || !self.topScroll) return;
     self.layingOut = YES;
     @try {
-        [self syncCanvasFrame];
-        CGSize cs = [self canvasSize];
-        CGFloat W = cs.width;
+        CGSize cs = self.view.bounds.size;
+        CGFloat W = cs.width > 1.0 ? cs.width : [UIScreen mainScreen].bounds.size.width;
         if (W <= 0) W = 320.0;
         BOOL landscape = [self isLandscapeKeyboard];
         BOOL compact = W < 370.0;
@@ -338,14 +311,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        CGFloat baseH = [self desiredKeyboardHeight];
-        CGFloat targetH = baseH;
-        if (self.heightConstraint.active && fabs(self.heightConstraint.constant - targetH) > 0.5) {
-            self.heightConstraint.constant = targetH;
-            [self.view setNeedsLayout];
-        }
-        CGFloat H = baseH;
-        [self syncCanvasFrame];
+        [self syncHeightConstraint];
+        CGFloat H = [self desiredKeyboardHeight];
         CGFloat oy = 0.0;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
@@ -548,8 +515,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
             hint.text = (self.mode == IMEKeyboardModeEnglish26)
-                ? [NSString stringWithFormat:@"英文 · H%.0f/%.0f iv%d n%d", [self canvasView].bounds.size.height, self.heightConstraint.constant, (self.inputView && self.inputView != self.view) ? 1 : 0, (int)self.heightNudgeCount]
-                : [NSString stringWithFormat:@"1.6.9 H%.0f/%.0f iv%d n%d · %@", [self canvasView].bounds.size.height, self.heightConstraint.constant, (self.inputView && self.inputView != self.view) ? 1 : 0, (int)self.heightNudgeCount, sk.name];
+                ? @"English · 26 Key"
+                : [NSString stringWithFormat:@"极跃输入法 · %@", sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
