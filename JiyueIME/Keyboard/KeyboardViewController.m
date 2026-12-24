@@ -228,11 +228,38 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 #pragma mark - 键盘高度协商
 
+/* iOS 26 键盘扩展里系统真正测量的是 inputView；self.view 默认是 0 尺寸的，需要手动铺到 inputView 上 */
+- (UIView *)canvasView {
+    UIView *iv = self.inputView;
+    if (iv && iv.bounds.size.width > 1) return iv;
+    return self.view;
+}
+
+- (CGSize)canvasSize {
+    UIView *iv = self.inputView;
+    if (iv && iv.bounds.size.width > 1) return iv.bounds.size;
+    if (self.view.bounds.size.width > 1) return self.view.bounds.size;
+    return [UIScreen mainScreen].bounds.size;
+}
+
+- (void)syncCanvasFrame {
+    UIView *iv = self.inputView;
+    if (!iv || iv == self.view) return;
+    if (!self.view.superview) [iv addSubview:self.view];
+    CGRect b = iv.bounds;
+    if (b.size.width < 1) return;
+    CGRect f = self.view.frame;
+    if (fabs(f.size.width - b.size.width) > 0.5 || fabs(f.size.height - b.size.height) > 0.5) {
+        f.size = b.size;
+        self.view.frame = f;
+    }
+    self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+}
+
 - (CGFloat)desiredKeyboardHeight {
-    CGFloat W = self.view.bounds.size.width;
-    if (W <= 0) W = 320.0;
-    BOOL landscape = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ||
-                     (self.view.bounds.size.width > self.view.bounds.size.height);
+    CGSize cs = [self canvasSize];
+    CGFloat W = cs.width > 0 ? cs.width : 390.0;
+    BOOL landscape = cs.height > 0 && cs.width > cs.height;
     BOOL compact = W < 370.0;
     BOOL wide = W > 430.0;
     BOOL tablet = W >= 600.0;
@@ -243,21 +270,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (void)forceHeightSync {
+    [self syncCanvasFrame];
+    UIView *target = [self canvasView];
     CGFloat desired = [self desiredKeyboardHeight];
     self.preferredContentSize = CGSizeMake(0, desired);
-    if (self.heightConstraint) {
-        self.heightConstraint.constant = desired;
-        if (!self.heightConstraint.active) self.heightConstraint.active = YES;
+    if (!self.heightConstraint || self.heightConstraint.firstItem != target) {
+        if (self.heightConstraint) self.heightConstraint.active = NO;
+        self.heightConstraint = [target.heightAnchor constraintEqualToConstant:desired];
+        self.heightConstraint.priority = (UILayoutPriority)999;
+        self.heightConstraint.active = YES;
     }
-    UIView *iv = self.inputView;
-    if (iv && iv != self.view) {
-        if (!self.inputViewConstraint) {
-            self.inputViewConstraint = [iv.heightAnchor constraintEqualToConstant:desired];
-            self.inputViewConstraint.priority = (UILayoutPriority)999;
-            self.inputViewConstraint.active = YES;
-        }
-        self.inputViewConstraint.constant = desired;
-    }
+    if (self.heightConstraint.constant != desired) self.heightConstraint.constant = desired;
+    if (!self.heightConstraint.active) self.heightConstraint.active = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -274,11 +298,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self forceHeightSync];
 }
 
-/* 系统首帧给「目标+228pt」的容器高度；绘制完后把约束停用→改值→重启并钳 frame，逼系统重新量高 */
+/* 系统首帧给「目标+228pt」的容器高度；绘制完后反复把约束停用→改值→重启，逼系统重新量高 */
 - (void)nudgeHeightToDesired {
     if (!self.viewWillAppearCalled || self.heightNudgeCount >= 6) return;
+    [self syncCanvasFrame];
     CGFloat desired = [self desiredKeyboardHeight];
-    UIView *measured = self.view;
+    UIView *measured = [self canvasView];
     if (measured.bounds.size.height <= desired + 4.0) return;
     self.heightNudgeCount++;
     [self forceHeightSync];
@@ -290,10 +315,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [measured setNeedsUpdateConstraints];
     [measured setNeedsLayout];
     [measured layoutIfNeeded];
-    CGRect f = measured.frame;
-    if (f.size.height > desired + 0.5) {
-        f.size.height = desired;
-        measured.frame = f;
+    if (measured == self.view) {
+        CGRect f = measured.frame;
+        if (f.size.height > desired + 0.5) {
+            f.size.height = desired;
+            measured.frame = f;
+        }
     }
     __weak typeof(self) weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -310,10 +337,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.layingOut || !self.topScroll) return;
     self.layingOut = YES;
     @try {
-        CGFloat W = self.view.bounds.size.width;
+        [self syncCanvasFrame];
+        CGSize cs = [self canvasSize];
+        CGFloat W = cs.width;
         if (W <= 0) W = 320.0;
-        BOOL landscape = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ||
-                         (self.view.bounds.size.width > self.view.bounds.size.height);
+        BOOL landscape = cs.height > 0 && cs.width > cs.height;
         BOOL compact = W < 370.0;
         BOOL wide = W > 430.0;
         BOOL tablet = W >= 600.0;
@@ -342,7 +370,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         }
         CGFloat H = baseH;
         /* 容器被系统临时撑高时，把内容贴到底部（键盘不该飘在上方），高度本身由 nudgeHeightToDesired 收缩 */
-        CGFloat actualH = self.view.bounds.size.height;
+        [self syncCanvasFrame];
+        CGFloat actualH = [self canvasView].bounds.size.height;
         CGFloat oy = (actualH > H + 4.0) ? (actualH - H) : 0.0;
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
@@ -545,8 +574,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
             hint.text = (self.mode == IMEKeyboardModeEnglish26)
-                ? [NSString stringWithFormat:@"英文 · H%.0f/%.0f iv%d n%d", self.view.bounds.size.height, self.heightConstraint.constant, self.inputView != nil ? 1 : 0, (int)self.heightNudgeCount]
-                : [NSString stringWithFormat:@"1.6.7 H%.0f/%.0f iv%d n%d · %@", self.view.bounds.size.height, self.heightConstraint.constant, self.inputView != nil ? 1 : 0, (int)self.heightNudgeCount, sk.name];
+                ? [NSString stringWithFormat:@"英文 · H%.0f/%.0f iv%d n%d", [self canvasView].bounds.size.height, self.heightConstraint.constant, (self.inputView && self.inputView != self.view) ? 1 : 0, (int)self.heightNudgeCount]
+                : [NSString stringWithFormat:@"1.6.8 H%.0f/%.0f iv%d n%d · %@", [self canvasView].bounds.size.height, self.heightConstraint.constant, (self.inputView && self.inputView != self.view) ? 1 : 0, (int)self.heightNudgeCount, sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
