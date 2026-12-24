@@ -31,6 +31,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)word:(NSString *)word matchesFirstSyllableOfInput:(NSString *)input;
 /// 取某音节键位对应的拼音字母（九键数字串回显用）
 - (NSString *)pinyinForSyllableKey:(NSString *)key t9Mode:(BOOL)t9Mode;
+/// 顶栏拼写区拼音回显：按真实音节自动组词（64426 → ni hao / nihao → ni hao），优先跟随候选词拼音
+- (NSString *)pinyinDisplayForInput:(NSString *)input
+                                 t9:(BOOL)t9Mode
+                     preferredPinyin:(NSString * _Nullable)preferred;
 /// 常用高频短语 + 个人整句记忆（左下角「常用」面板用）
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit;
 /// 取上下文末尾连续中文

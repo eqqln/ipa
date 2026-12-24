@@ -630,76 +630,21 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self layoutTopBar];
 }
 
-static BOOL imePinyinMatchesT9(NSString *py, NSString *digits) {
-    static const int t9[26] = {2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,7,8,8,8,9,9,9,9};
-    NSMutableString *out = [NSMutableString stringWithCapacity:py.length];
-    for (NSInteger i = 0; i < py.length; i++) {
-        unichar c = [py characterAtIndex:i];
-        if (c >= 'a' && c <= 'z') [out appendFormat:@"%d", t9[c - 'a']];
-    }
-    return [out isEqualToString:digits];
-}
-
-/* 拼写区回显：严格保持输入顺序，绝不重排字母。
-   九键用首选词拼音或音节切分（6474 → ni qu），26 键直接回显用户输入并在音节边界加空格 */
+/* 拼写区回显：按标准音节自动组词，严格保持输入顺序。
+   九键 64426 → ni hao，26 键 nihao → ni hao；优先跟随当前选中候选词的真实拼音，
+   不再把高频短音节拆成单字母，也不再输出 abc / ghi / mno 键帽字母组。 */
 - (NSString *)composingDisplayText {
     if (self.composing.length == 0) return @"";
-    BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
     if (self.candidateSource != IMECandidateSourcePinyin) return self.composing;
-
-    if (!t9) {
-        // 26 键：原样回显，仅在合法音节边界插空格，保证 w o 不会变成 o w
-        NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
-        if (segs.count > 1) {
-            NSMutableString *out = [NSMutableString string];
-            NSUInteger pos = 0;
-            for (NSString *seg in segs) {
-                if (seg.length == 0) continue;
-                if (pos + seg.length > self.composing.length ||
-                    ![[self.composing substringWithRange:NSMakeRange(pos, seg.length)] isEqualToString:seg]) {
-                    return self.composing;
-                }
-                if (pos > 0) [out appendString:@" "];
-                [out appendString:seg];
-                pos += seg.length;
-            }
-            if (pos == self.composing.length && out.length) return out;
-        }
-        return self.composing;
-    }
-
-    BOOL allDigits = YES;
-    for (NSInteger i = 0; i < self.composing.length; i++) {
-        unichar c = [self.composing characterAtIndex:i];
-        if (c < '2' || c > '9') { allDigits = NO; break; }
-    }
-    if (!allDigits) return self.composing;
-
-    // 九键首选：候选拼音的数字串与输入完全一致时，直接按音节加空格显示（6474 → ni qu）
+    BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+    NSString *preferred = @"";
     if (self.candidates.count > 0) {
-        NSString *py = [[IMEEngine shared] pinyinForWord:self.candidates[0]];
-        if (py.length && imePinyinMatchesT9(py, self.composing)) {
-            return [py stringByReplacingOccurrencesOfString:@"'" withString:@" "];
-        }
+        NSInteger idx = MIN(self.selectedCandidateIndex, (NSInteger)self.candidates.count - 1);
+        if (idx >= 0) preferred = [[IMEEngine shared] pinyinForWord:self.candidates[idx]] ?: @"";
     }
-    NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
-    if (segs.count > 0) {
-        NSMutableArray *letters = [NSMutableArray arrayWithCapacity:segs.count];
-        BOOL ok = YES;
-        for (NSString *seg in segs) {
-            NSString *p = [[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:YES];
-            if (p.length == 0 || [p isEqualToString:seg]) { ok = NO; break; }
-            [letters addObject:p];
-        }
-        if (ok && letters.count) return [letters componentsJoinedByString:@" "];
-    }
-    static const char *groups[10] = {"", "", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"};
-    NSMutableArray *parts = [NSMutableArray arrayWithCapacity:self.composing.length];
-    for (NSInteger i = 0; i < self.composing.length; i++) {
-        int d = (int)([self.composing characterAtIndex:i] - '0');
-        if (d >= 2 && d <= 9) [parts addObject:[NSString stringWithUTF8String:groups[d]]];
-    }
-    return [parts componentsJoinedByString:@" "];
+    return [[IMEEngine shared] pinyinDisplayForInput:self.composing
+                                                 t9:t9
+                                     preferredPinyin:preferred];
 }
 
 - (void)layoutTopBar {

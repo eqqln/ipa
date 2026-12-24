@@ -23,6 +23,63 @@ typedef struct {
     int weight;
 } IMEBigramItem;
 
+/* 顶栏拼音回显专用：402 个标准普通话音节（不含 hanguo / jinguan 等词库误入项）。
+   只用于拼写区自动组词，候选词排序完全沿用原有逻辑。 */
+static const char *kIMEDisplaySyllables[] = {
+    "a", "ai", "an", "ang", "ao", "ba", "bai", "ban",
+    "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao",
+    "bie", "bin", "bing", "bo", "bu", "ca", "cai", "can",
+    "cang", "cao", "ce", "cen", "ceng", "cha", "chai", "chan",
+    "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chou",
+    "chu", "chuai", "chuan", "chuang", "chui", "chun", "chuo", "ci",
+    "cong", "cou", "cu", "cuan", "cui", "cun", "cuo", "da",
+    "dai", "dan", "dang", "dao", "de", "dei", "deng", "di",
+    "dian", "diao", "die", "ding", "diu", "dong", "dou", "du",
+    "duan", "dui", "dun", "duo", "e", "en", "er", "fa",
+    "fan", "fang", "fei", "fen", "feng", "fo", "fou", "fu",
+    "ga", "gai", "gan", "gang", "gao", "ge", "gei", "gen",
+    "geng", "gong", "gou", "gu", "gua", "guai", "guan", "guang",
+    "gui", "gun", "guo", "ha", "hai", "han", "hang", "hao",
+    "he", "hei", "hen", "heng", "hong", "hou", "hu", "hua",
+    "huai", "huan", "huang", "hui", "hun", "huo", "ji", "jia",
+    "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu",
+    "ju", "juan", "jue", "jun", "ka", "kai", "kan", "kang",
+    "kao", "ke", "kei", "ken", "keng", "kong", "kou", "ku",
+    "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo", "la",
+    "lai", "lan", "lang", "lao", "le", "lei", "leng", "li",
+    "lia", "lian", "liang", "liao", "lie", "lin", "ling", "liu",
+    "lo", "long", "lou", "lu", "luan", "lun", "luo", "lv",
+    "lve", "ma", "mai", "man", "mang", "mao", "me", "mei",
+    "men", "meng", "mi", "mian", "miao", "mie", "min", "ming",
+    "mo", "mou", "mu", "na", "nai", "nan", "nang", "nao",
+    "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao",
+    "nie", "nin", "ning", "niu", "nong", "nu", "nuan", "nuo",
+    "nv", "o", "ou", "pa", "pai", "pan", "pang", "pao",
+    "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin",
+    "ping", "po", "pou", "pu", "qi", "qia", "qian", "qiang",
+    "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan",
+    "que", "qun", "ran", "rang", "rao", "re", "ren", "reng",
+    "ri", "rong", "rou", "ru", "ruan", "rui", "run", "ruo",
+    "sa", "sai", "san", "sang", "sao", "se", "sen", "seng",
+    "sha", "shai", "shan", "shang", "shao", "she", "shei", "shen",
+    "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang",
+    "shui", "shun", "shuo", "si", "song", "sou", "su", "suan",
+    "sui", "sun", "suo", "ta", "tai", "tan", "tang", "tao",
+    "te", "tei", "teng", "ti", "tian", "tiao", "tie", "ting",
+    "tong", "tou", "tu", "tuan", "tui", "tun", "tuo", "wa",
+    "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu",
+    "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing",
+    "xiong", "xiu", "xu", "xuan", "xue", "xun", "ya", "yan",
+    "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong",
+    "you", "yu", "yuan", "yue", "yun", "za", "zai", "zan",
+    "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai",
+    "zhan", "zhang", "zhao", "zhe", "zhei", "zhen", "zheng", "zhi",
+    "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui",
+    "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui",
+    "zun", "zuo",
+};
+static const int kIMEDisplaySyllableCount = sizeof(kIMEDisplaySyllables) / sizeof(kIMEDisplaySyllables[0]);
+
 @interface IMEEngine ()
 @property (nonatomic, assign) IMEBuiltinItem *builtin;
 @property (nonatomic, assign) int builtinCount;
@@ -35,6 +92,9 @@ typedef struct {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightT9;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *syllableCharsFull;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *syllableCharsT9;
+@property (nonatomic, strong) NSSet<NSString *> *displayFullKeys;
+@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *displayT9Syllable;
+@property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *displayT9Weight;
 @property (nonatomic, strong) NSArray<NSString *> *handwritingChars;
 @end
 
@@ -221,6 +281,25 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (arr.count > 40) [arr removeObjectsInRange:NSMakeRange(40, arr.count - 40)];
     }
 
+    // 顶栏拼音回显表：标准音节全集 + 每个九键数字串的最常用标准音节
+    NSMutableSet *dfKeys = [NSMutableSet setWithCapacity:kIMEDisplaySyllableCount];
+    NSMutableDictionary<NSString *, NSString *> *dtSyl = [NSMutableDictionary dictionaryWithCapacity:260];
+    NSMutableDictionary<NSString *, NSNumber *> *dtW = [NSMutableDictionary dictionaryWithCapacity:260];
+    for (int i = 0; i < kIMEDisplaySyllableCount; i++) {
+        NSString *py = [NSString stringWithUTF8String:kIMEDisplaySyllables[i]];
+        NSString *tk = imeT9OfPinyin(py);
+        [dfKeys addObject:py];
+        NSNumber *w = _syllableWeightFull[py] ?: @(1000);
+        NSNumber *old = dtW[tk];
+        if (!old || w.intValue > old.intValue) {
+            dtW[tk] = w;
+            dtSyl[tk] = py;
+        }
+    }
+    _displayFullKeys = dfKeys;
+    _displayT9Syllable = dtSyl;
+    _displayT9Weight = dtW;
+
     int b = kIMEBigramCount;
     _bigrams = (IMEBigramItem *)calloc((size_t)b, sizeof(IMEBigramItem));
     _bigramCount = b;
@@ -392,6 +471,94 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         }
     }
     return key;
+}
+
+/* 顶栏专用音节切分：以「音节数最少」为第一目标，词频只做同音节数内的微调。
+   旧算法把高频短音节（fa + n）压过完整音节（fan），导致顶栏冒出单字母；
+   这里改成每段固定重罚 + 单字母追加惩罚，保证 nihao → ni hao、nihaochifanlema → ni hao chi fan le ma。 */
+- (NSArray<NSString *> *)displaySyllablesForInput:(NSString *)raw t9Mode:(BOOL)t9Mode {
+    NSUInteger len = raw.length;
+    if (len == 0) return @[];
+    NSDictionary<NSString *, NSNumber *> *weights = t9Mode ? self.displayT9Weight : self.syllableWeightFull;
+    NSMutableArray<NSNumber *> *best = [NSMutableArray arrayWithCapacity:len + 1];
+    NSMutableArray<NSArray<NSString *> *> *parts = [NSMutableArray arrayWithCapacity:len + 1];
+    for (NSUInteger i = 0; i <= len; i++) {
+        [best addObject:@(-1e18)];
+        [parts addObject:@[]];
+    }
+    best[0] = @0.0;
+    for (NSUInteger pos = 0; pos < len; pos++) {
+        double base = [best[pos] doubleValue];
+        if (base < -1e17) continue;
+        for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
+            if (t9Mode && L < 2) continue;
+            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
+            double w;
+            if (t9Mode) {
+                if (!self.displayT9Syllable[seg]) continue;
+                w = [weights[seg] doubleValue];
+            } else {
+                if (![self.displayFullKeys containsObject:seg]) continue;
+                w = [weights[seg] doubleValue];
+            }
+            double singlePenalty = (!t9Mode && L == 1) ? 30.0 : 0.0;
+            double score = base - 8.0 + log(w + 1.0) * 0.6 + (double)L * 0.3 - singlePenalty;
+            if (score > [best[pos + L] doubleValue]) {
+                best[pos + L] = @(score);
+                NSMutableArray *np = [parts[pos] mutableCopy];
+                [np addObject:seg];
+                parts[pos + L] = np;
+            }
+        }
+    }
+    return parts[len];
+}
+
+- (NSString *)pinyinDisplayForInput:(NSString *)input
+                                 t9:(BOOL)t9Mode
+                     preferredPinyin:(NSString *)preferred {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length == 0) return @"";
+    // 候选词拼音与输入完全吻合时直接采用，多音字也与当前选中的词保持一致
+    if (preferred.length) {
+        NSString *flat = [preferred stringByReplacingOccurrencesOfString:@"'" withString:@""];
+        BOOL match = t9Mode ? [imeT9OfPinyin(flat) isEqualToString:raw]
+                            : [imeNormalizeInput(flat) isEqualToString:raw];
+        if (match) return [preferred stringByReplacingOccurrencesOfString:@"'" withString:@" "];
+    }
+
+    NSArray<NSString *> *segs = [self displaySyllablesForInput:raw t9Mode:t9Mode];
+    if (segs.count) {
+        NSMutableArray<NSString *> *letters = [NSMutableArray arrayWithCapacity:segs.count];
+        for (NSString *seg in segs) {
+            NSString *py = t9Mode ? self.displayT9Syllable[seg] : seg;
+            if (py.length == 0) return raw;
+            [letters addObject:py];
+        }
+        return [letters componentsJoinedByString:@" "];
+    }
+
+    // 拼音还没打完：已组成音节 + 剩余原始按键，绝不输出 abc / ghi / mno 键帽字母
+    NSMutableArray<NSString *> *letters = [NSMutableArray array];
+    NSUInteger pos = 0;
+    while (pos < raw.length) {
+        BOOL found = NO;
+        for (NSUInteger L = MIN((NSUInteger)6, raw.length - pos); L >= (t9Mode ? 2 : 1); L--) {
+            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
+            if (t9Mode && !self.displayT9Syllable[seg]) continue;
+            if (!t9Mode && ![self.displayFullKeys containsObject:seg]) continue;
+            NSString *py = t9Mode ? self.displayT9Syllable[seg] : seg;
+            [letters addObject:py];
+            pos += L;
+            found = YES;
+            break;
+        }
+        if (!found) {
+            [letters addObject:[raw substringFromIndex:pos]];
+            break;
+        }
+    }
+    return [letters componentsJoinedByString:@" "];
 }
 
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
