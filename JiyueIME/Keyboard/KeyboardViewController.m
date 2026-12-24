@@ -766,16 +766,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         if ([IMEStore shared].syllableSelect && self.composing.length >= 2) {
             // 词组优先：先按整个输入给出词组/整句；没有合适词组时再退回首音节单字逐个选
             NSArray<NSString *> *whole = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
-            NSArray<NSString *> *syl = [[IMEEngine shared] syllableCandidatesForInput:self.composing limit:16];
+            NSArray<NSString *> *syl = [[IMEEngine shared] syllableCandidatesForInput:self.composing limit:40];
             NSMutableArray<NSString *> *merged = [NSMutableArray arrayWithCapacity:32];
             NSMutableSet<NSString *> *seen = [NSMutableSet set];
             for (NSString *w in whole) {
                 if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
-                if (merged.count >= 24) break;
+                if (merged.count >= 28) break;
             }
             for (NSString *w in syl) {
                 if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
-                if (merged.count >= 32) break;
+                if (merged.count >= 60) break;
             }
             self.candidates = merged;
         } else {

@@ -273,12 +273,12 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     for (NSString *k in _syllableCharsFull) {
         NSMutableArray *arr = _syllableCharsFull[k];
         [arr sortUsingComparator:byCharFreq];
-        if (arr.count > 40) [arr removeObjectsInRange:NSMakeRange(40, arr.count - 40)];
+        if (arr.count > 80) [arr removeObjectsInRange:NSMakeRange(80, arr.count - 80)];
     }
     for (NSString *k in _syllableCharsT9) {
         NSMutableArray *arr = _syllableCharsT9[k];
         [arr sortUsingComparator:byCharFreq];
-        if (arr.count > 40) [arr removeObjectsInRange:NSMakeRange(40, arr.count - 40)];
+        if (arr.count > 80) [arr removeObjectsInRange:NSMakeRange(80, arr.count - 80)];
     }
 
     // 顶栏拼音回显表：标准音节全集 + 每个九键数字串的最常用标准音节
@@ -408,7 +408,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     if (segs.count < 2 || segs.count > 3) return @[];
     BOOL t9Mode = ([input characterAtIndex:0] >= '0' && [input characterAtIndex:0] <= '9');
     NSDictionary<NSString *, NSMutableArray<NSDictionary *> *> *idx = t9Mode ? self.syllableCharsT9 : self.syllableCharsFull;
-    NSInteger perSyl = (segs.count == 2) ? 18 : 8;
+    NSInteger perSyl = (segs.count == 2) ? 24 : 10;
     NSMutableArray<NSArray<NSDictionary *> *> *choices = [NSMutableArray arrayWithCapacity:segs.count];
     for (NSString *seg in segs) {
         NSArray *arr = idx[seg];
@@ -867,14 +867,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         return [a[@"w"] compare:b[@"w"]];
     }];
 
-    NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity:32];
+    NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity:60];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
         if (!w || [seen containsObject:w]) continue;
         [seen addObject:w];
         [result addObject:w];
-        if (result.count >= 32) break;
+        if (result.count >= 60) break;
     }
     return result;
 }
