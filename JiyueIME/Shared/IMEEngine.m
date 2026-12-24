@@ -194,13 +194,17 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 }
 
 - (NSArray<NSString *> *)candidatesForInput:(NSString *)rawInput {
+    return [self candidatesForInput:rawInput context:@""];
+}
+
+- (NSArray<NSString *> *)candidatesForInput:(NSString *)rawInput context:(NSString *)context {
     NSString *input = imeNormalizeInput(rawInput ?: @"");
     if (input.length == 0) return @[];
     const char *inC = input.UTF8String;
     size_t inLen = strlen(inC);
     BOOL t9Mode = (inC[0] >= '0' && inC[0] <= '9');
 
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:48];
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
 
     // 0) 个人整句记忆：用户打过的整句话，下次同样拼音/九键数字直接置顶
     for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
@@ -213,6 +217,22 @@ static int imeMatchT9Level(const char *t9, const char *input) {
                      + (double)MIN(rec.hits, 100) * 0.01
                      + (level == 3 ? 1000000.0 : 0.0);
         [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+    }
+
+    // 0.5) 上下文接续联想：上一词/上一句 + 当前输入，直接给出续接词组或整句
+    NSString *ctx = [self chineseContextFrom:context maxLength:6];
+    if (ctx.length) {
+        for (NSString *next in [self predictionsForContext:ctx]) {
+            NSString *py = [self pinyinForWord:next];
+            if (py.length == 0) continue;
+            NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
+            NSString *key = t9Mode ? imeT9OfPinyin(flat) : flat;
+            int level = imeMatchLevel(key.UTF8String, "", inC);
+            if (level == 0) continue;
+            double score = 2600000000.0 + (double)next.length * 1000000.0
+                         + (level == 3 ? 5000000.0 : 0.0);
+            [items addObject:@{@"w": next, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+        }
     }
 
     // 1) 个人选词记忆：只要命中输入，一律排到内置词之前，最近选的排最前
@@ -235,23 +255,31 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
     }
 
-    // 2) 内置真实高频词库（jieba 词频 + 主流语序）
+    // 2) 内置真实高频词库 + 102 条高频对话词组/整句（jieba 词频 + 主流语序）
+    //    单字精确命中保持首选，其后立刻给出常用双字词、词组与整句，确保第一屏可见
+    int n = kIMELexiconCount;
     for (int i = 0; i < self.builtinCount; i++) {
         IMEBuiltinItem it = self.builtin[i];
         int level = t9Mode ? imeMatchT9Level(it.t9, inC) : imeMatchLevel(it.full, it.initials, inC);
         if (level == 0) continue;
         double lf = log((double)it.freq + 1.0);
+        BOOL phrase = (i >= n);
         double score = 0;
         if (level == 3) {
-            // 完整拼音命中：优先长词，再按真实词频
-            score = 1000000000.0 + it.syllables * 10000000.0 + lf * 100000.0;
+            if (it.syllables == 1) {
+                score = 1500000000.0 + lf * 100000.0;
+            } else if (phrase) {
+                score = 1450000000.0 + it.syllables * 20000000.0 + lf * 10000.0;
+            } else {
+                score = 1300000000.0 + it.syllables * 10000000.0 + lf * 10000.0;
+            }
         } else if (level == 2) {
-            // 前缀命中：匹配覆盖越好、词频越高越靠前
             double cover = t9Mode ? ((double)inLen / (double)strlen(it.t9))
                                   : ((double)inLen / (double)strlen(it.full));
-            score = 500000000.0 + cover * 200000000.0 + lf * 100000.0 + it.syllables * 10000.0;
+            score = 1000000000.0 + cover * 300000000.0 + lf * 10000.0
+                  + it.syllables * 1000000.0 + (phrase ? 20000000.0 : 0.0);
         } else {
-            score = 100000000.0 + lf * 100000.0 + it.syllables * 10000.0;
+            score = 100000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
         [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
     }
@@ -262,7 +290,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         NSInteger r = 0;
         for (NSString *w in combo) {
             if (w.length == 0) continue;
-            double score = 860000000.0 - (double)r * 400000.0;
+            double score = 900000000.0 - (double)r * 300000.0;
             [items addObject:@{@"w": w, @"s": @(score), @"exact": @1}];
             r++;
         }
@@ -368,14 +396,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         [items addObject:@{@"w": rec.next, @"s": @(score)}];
     }
 
-    // 2) 主流对话联想，长上下文优先
-    NSUInteger maxSuffix = MIN(4, ctx.length);
+    // 2) 主流对话联想，长上下文优先（最长 6 字，覆盖「我今天很开心」等整句接续）
+    NSUInteger maxSuffix = MIN(6, ctx.length);
     for (NSUInteger L = maxSuffix; L >= 1; L--) {
         NSString *suffix = [ctx substringFromIndex:ctx.length - L];
         const char *sufC = suffix.UTF8String;
         for (int i = 0; i < self.bigramCount; i++) {
             if (strcmp(self.bigrams[i].prev, sufC) != 0) continue;
-            double score = 100000000.0 + (double)(5 - L) * 10000000.0 + (double)self.bigrams[i].weight * 1000.0;
+            double score = 100000000.0 + (double)(7 - L) * 10000000.0 + (double)self.bigrams[i].weight * 1000.0;
             [items addObject:@{@"w": [NSString stringWithUTF8String:self.bigrams[i].next], @"s": @(score)}];
         }
     }

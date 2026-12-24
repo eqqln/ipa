@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 候选词：个人选过的词恒排在最前（按最近选择倒序），其后才是内置高频词
 - (NSArray<NSString *> *)candidatesForInput:(NSString *)input;
+/// 候选词（带上下文）：融合词组联想、整句联想与上下文接续
+- (NSArray<NSString *> *)candidatesForInput:(NSString *)input context:(NSString * _Nullable)context;
 /// 联想词：基于个人上下轮记忆 + 主流对话接续
 - (NSArray<NSString *> *)predictionsForContext:(NSString *)context;
 /// 用户选中某词时调用，写入个人首选记忆

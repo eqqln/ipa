@@ -66,6 +66,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL layingOut;
 @property (nonatomic, assign) BOOL viewWillAppearCalled;
 @property (nonatomic, assign) CGSize lastLayoutSize;
+@property (nonatomic, assign) CGFloat lastInnerWidth;
+@property (nonatomic, assign) NSInteger lastHandMode;
+@property (nonatomic, assign) BOOL candidatesExpanded;
+@property (nonatomic, strong) UIView *expandPanel;
 @property (nonatomic, assign) CGFloat panStartHeight;
 @property (nonatomic, assign) BOOL panActive;
 @property (nonatomic, strong) NSMutableString *recentChinese;
@@ -118,6 +122,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     // iOS 26 可用键盘架构：根视图 self.view 不挂高度约束、不碰 self.view.superview；
     // 999 高度约束挂在铺满根视图的子容器 contentBg 上，让系统 1000 容器约束优先决策，
     // 系统收回虚高后根容器自动落到目标高度，毛玻璃背板同步缩回，不再出现满屏灰片
+    self.lastInnerWidth = -1;
+    self.lastHandMode = -1;
+    self.candidatesExpanded = NO;
+
     self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
     self.contentBg.translatesAutoresizingMaskIntoConstraints = NO;
     self.contentBg.backgroundColor = [UIColor clearColor];
@@ -140,6 +148,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
+    self.topScroll.clipsToBounds = YES;
     [self.view addSubview:self.topScroll];
     // 顶栏上下滑动调整键盘高度，双击恢复默认高度
     UIPanGestureRecognizer *heightPan = [[UIPanGestureRecognizer alloc] initWithTarget:self
@@ -157,6 +166,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.candidateScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.candidateScroll.showsHorizontalScrollIndicator = NO;
+    self.candidateScroll.clipsToBounds = YES;
     [self.view addSubview:self.candidateScroll];
 
     UISwipeGestureRecognizer *swipeL = [[UISwipeGestureRecognizer alloc] initWithTarget:self
@@ -173,13 +183,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self.view addSubview:sep];
 
     self.modeBar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.modeBar.clipsToBounds = YES;
     [self.view addSubview:self.modeBar];
 
     self.skinStrip = [[UIView alloc] initWithFrame:CGRectZero];
     self.skinStrip.hidden = YES;
+    self.skinStrip.clipsToBounds = YES;
     [self.view addSubview:self.skinStrip];
 
     self.keysContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    self.keysContainer.clipsToBounds = YES;
     [self.view addSubview:self.keysContainer];
 
     __weak typeof(self) weak = self;
@@ -370,8 +383,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMEStore *st = [IMEStore shared];
     st.handMode = (st.handMode + 1) % 3;
     [st flush];
+    [self hideExpandedCandidates];
+    // 立即重排并重建键面，避免要切走再回来才刷新
     [self layoutAll];
-    [self rebuildModeBar];
+    [self rebuildAllForCurrentState];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -421,11 +436,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
         }
         NSInteger hand = [IMEStore shared].handMode;
-        CGFloat handInset = (hand == 1 || hand == 2) ? MIN(64.0, W * 0.16) : 0.0;
+        CGFloat handInset = (hand == 1 || hand == 2) ? MIN(76.0, W * 0.22) : 0.0;
         CGFloat panelX = (hand == 2) ? handInset : 0.0;
         CGFloat panelW = MAX(160.0, W - handInset);
         self.sidePad = tablet ? MAX(24.0, (panelW - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, panelW - 2.0 * self.sidePad);
+        CGFloat topW = MAX(80.0, innerW - 96.0); // 给右侧高度拖拽提示留位，不遮挡联想词
 
         // 键面高度锁死在目标值，不要任何灰色过渡条，
         // 系统容器给虚高时整体贴底，键面绝不跟着膨胀
@@ -442,7 +458,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
         self.panelBg.frame = CGRectMake(panelX, bodyY, panelW, bodyH);
-        self.topScroll.frame = CGRectMake(panelX + self.sidePad, bodyY, innerW, self.topBarHeight);
+        self.topScroll.frame = CGRectMake(panelX + self.sidePad, bodyY, topW, self.topBarHeight);
         self.candidateScroll.frame = CGRectMake(panelX + self.sidePad, bodyY + y1, innerW, self.candidateHeight);
         [self.view viewWithTag:991].frame = CGRectMake(panelX + self.sidePad, bodyY + y2, innerW, 1.0);
         self.modeBar.frame = CGRectMake(panelX + self.sidePad, bodyY + y3, innerW, self.modeBarHeight);
@@ -460,11 +476,15 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             dragHint.userInteractionEnabled = NO;
             [self.view addSubview:dragHint];
         }
-        dragHint.frame = CGRectMake(panelX + panelW - 92, bodyY, 88, self.topBarHeight);
+        dragHint.frame = CGRectMake(panelX + self.sidePad + innerW - 92, bodyY, 88, self.topBarHeight);
 
         CGSize nowSize = self.view.bounds.size;
-        if (!CGSizeEqualToSize(self.lastLayoutSize, nowSize)) {
+        if (!CGSizeEqualToSize(self.lastLayoutSize, nowSize)
+            || fabs(self.lastInnerWidth - innerW) > 0.5
+            || self.lastHandMode != hand) {
             self.lastLayoutSize = nowSize;
+            self.lastInnerWidth = innerW;
+            self.lastHandMode = hand;
             [self rebuildAllForCurrentState];
         }
     } @catch (NSException *e) {
@@ -515,6 +535,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 #pragma mark - 模式切换
 
 - (void)setMode:(IMEKeyboardMode)mode {
+    [self hideExpandedCandidates];
     if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
         [self cancelVoice];
     }
@@ -728,7 +749,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)reloadCandidates {
     self.selectedCandidateIndex = 0;
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
-        self.candidates = [[IMEEngine shared] candidatesForInput:self.composing];
+        self.candidates = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
     } else if (self.candidateSource == IMECandidateSourceHandwriting) {
         // 由 handwritingChanged 填入
     } else {
@@ -746,12 +767,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMESkin *sk = [IMESkin shared];
 
     if (self.candidates.count > 0) {
-        CGFloat wordFont = h < 42 ? 15.0 : 17.0;
-        CGFloat pyFont = h < 42 ? 9.5 : 10.5;
+        CGFloat wordFont = h < 42 ? 13.5 : 15.0;
+        CGFloat pyFont = h < 42 ? 9.0 : 9.5;
         UIFont *wf = [UIFont boldSystemFontOfSize:wordFont];
         UIFont *pf = [UIFont systemFontOfSize:pyFont];
         UIFont *bf = [UIFont boldSystemFontOfSize:pyFont];
-        for (NSInteger i = 0; i < self.candidates.count; i++) {
+        NSInteger visibleCount = MIN((NSInteger)self.candidates.count, 16);
+        for (NSInteger i = 0; i < visibleCount; i++) {
             NSString *w = self.candidates[i];
             NSString *num = @(i + 1).stringValue;
             NSString *abc = i < 26 ? [NSString stringWithFormat:@"%C", (unichar)('A' + i)] : @"";
@@ -777,9 +799,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
                 [as appendAttributedString:[[NSAttributedString alloc] initWithString:py
                     attributes:@{NSFontAttributeName: pf, NSForegroundColorAttributeName: subColor}]];
             }
-            CGFloat l1w = [line1 sizeWithAttributes:@{NSFontAttributeName: wf}].width + 26;
-            CGFloat l2w = py.length ? [py sizeWithAttributes:@{NSFontAttributeName: pf}].width + 16 : 0;
-            CGFloat bw = MAX(62, MAX(l1w, l2w));
+            CGFloat l1w = [line1 sizeWithAttributes:@{NSFontAttributeName: wf}].width + 18;
+            CGFloat l2w = py.length ? [py sizeWithAttributes:@{NSFontAttributeName: pf}].width + 12 : 0;
+            CGFloat bw = MAX(54, MAX(l1w, l2w));
             UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
             b.frame = CGRectMake(x, 3, bw, h - 6);
             b.titleLabel.numberOfLines = 2;
@@ -800,6 +822,23 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             }
             x += bw + 3;
         }
+        if (self.candidates.count > visibleCount) {
+            UIButton *more = [UIButton buttonWithType:UIButtonTypeCustom];
+            more.frame = CGRectMake(x, 3, 56, h - 6);
+            [more setTitle:@"更多 ▾" forState:UIControlStateNormal];
+            [more setTitleColor:sk.accent forState:UIControlStateNormal];
+            more.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+            more.backgroundColor = [UIColor whiteColor];
+            more.layer.cornerRadius = 6;
+            more.layer.borderWidth = 1;
+            more.layer.borderColor = [sk.separator CGColor];
+            [more addTarget:self action:@selector(showExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
+            [sv addSubview:more];
+            x += 60;
+            if (self.selectedCandidateIndex >= visibleCount) {
+                [sv scrollRectToVisible:CGRectMake(MAX(0, x - 60), 0, MIN(180, sv.bounds.size.width), h) animated:NO];
+            }
+        }
     } else {
         NSArray *quick = @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"（", @"）", @"…"];
         for (NSString *p in quick) {
@@ -817,7 +856,88 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         }
     }
     sv.contentSize = CGSizeMake(x + 10, h);
-    sv.contentOffset = CGPointZero;
+}
+
+#pragma mark - 更多候选面板（词组 / 整句候选完整展示）
+
+- (void)hideExpandedCandidates {
+    if (self.expandPanel) {
+        [self.expandPanel removeFromSuperview];
+        self.expandPanel = nil;
+    }
+    self.candidatesExpanded = NO;
+}
+
+- (void)showExpandedCandidates {
+    if (self.candidates.count == 0) return;
+    [self hideExpandedCandidates];
+    self.candidatesExpanded = YES;
+
+    IMESkin *sk = [IMESkin shared];
+    UIView *panel = [[UIView alloc] initWithFrame:self.view.bounds];
+    panel.backgroundColor = sk.keyboardBg;
+    panel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:panel];
+    self.expandPanel = panel;
+
+    CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(W - 86, 4, 78, 28);
+    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
+    [close setTitleColor:sk.accent forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [close addTarget:self action:@selector(hideExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:close];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 104, 28)];
+    title.text = @"全部候选 · 词组 / 整句 / 数字 A-B-C 直选";
+    title.font = [UIFont boldSystemFontOfSize:12];
+    title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
+    [panel addSubview:title];
+
+    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 34, W - 12, H - 40)];
+    grid.backgroundColor = [UIColor clearColor];
+    [panel addSubview:grid];
+
+    NSInteger cols = W < 370 ? 2 : 3;
+    CGFloat gap = 6, side = 4;
+    CGFloat bw = (grid.bounds.size.width - 2 * side - (cols - 1) * gap) / cols;
+    CGFloat bh = 42;
+    for (NSInteger i = 0; i < (NSInteger)self.candidates.count; i++) {
+        NSString *w = self.candidates[i];
+        NSString *num = @(i + 1).stringValue;
+        NSString *abc = i < 26 ? [NSString stringWithFormat:@"%C", (unichar)('A' + i)] : @"";
+        NSString *badge = abc.length ? [NSString stringWithFormat:@"%@·%@", num, abc] : num;
+        NSString *py = self.candidateSource == IMECandidateSourcePinyin
+            ? [[IMEEngine shared] pinyinForWord:w] : @"";
+        if (py.length > 20) py = [py substringToIndex:20];
+        NSString *label = py.length ? [NSString stringWithFormat:@"%@  %@\n%@", badge, w, py]
+                                    : [NSString stringWithFormat:@"%@  %@", badge, w];
+        NSInteger col = i % cols, row = i / cols;
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(side + col * (bw + gap), 4 + row * (bh + gap), bw, bh);
+        [b setTitle:label forState:UIControlStateNormal];
+        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+        b.titleLabel.numberOfLines = 2;
+        b.titleLabel.font = [UIFont systemFontOfSize:14];
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.titleLabel.minimumScaleFactor = 0.6;
+        b.backgroundColor = [UIColor whiteColor];
+        b.layer.cornerRadius = 6;
+        b.layer.borderWidth = 1;
+        b.layer.borderColor = [sk.separator CGColor];
+        [b addTarget:self action:@selector(tapExpandedCandidate:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(b, "ime_idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [grid addSubview:b];
+    }
+    NSInteger rows = (self.candidates.count + cols - 1) / cols;
+    grid.contentSize = CGSizeMake(grid.bounds.size.width, 8 + rows * (bh + gap));
+}
+
+- (void)tapExpandedCandidate:(UIButton *)sender {
+    NSInteger idx = [objc_getAssociatedObject(sender, "ime_idx") integerValue];
+    [self hideExpandedCandidates];
+    [self tapCandidateAtIndex:idx];
 }
 
 - (void)tapCandidate:(UIButton *)sender {
@@ -909,7 +1029,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.recentChinese.length >= 2) {
         NSString *flat = nil, *t9 = nil;
         [[IMEEngine shared] sentencePinyinForChinese:self.recentChinese pinyin:&flat t9:&t9];
-        if (flat.length >= 2 && t9.length >= 2) {
+        // 词库缺字时用本次实际输入拼音兜底，避免整句记忆丢失
+        if (self.recentPinyin.length > flat.length) flat = [self.recentPinyin copy];
+        if (flat.length >= 2) {
             [[IMEEngine shared] learnSentence:[self.recentChinese copy] pinyin:flat t9:t9];
         }
     }
@@ -920,6 +1042,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (void)commitCandidate:(NSString *)word {
+    [self hideExpandedCandidates];
     NSString *input = self.composing;
     if (self.mode == IMEKeyboardModeChinese9 && self.candidateSource == IMECandidateSourcePinyin) {
         NSString *py = [[IMEEngine shared] pinyinForWord:word];
