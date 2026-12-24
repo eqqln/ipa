@@ -627,6 +627,54 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return [raw hasPrefix:key] ? key : nil;
 }
 
+/* 任意位置子串候选：旧版只做整串精确匹配与前缀匹配，长句里夹在中间的「有」「袜子」「吗」全部消失。
+   这里在整串按键里搜索所有词条的键串，按位置靠前、词长更长、词频更高排序。 */
+- (NSArray<NSDictionary *> *)substringCandidatesForInput:(NSString *)input
+                                                   t9Mode:(BOOL)t9Mode
+                                                    limit:(NSInteger)limit {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    const char *inC = raw.UTF8String;
+    size_t inLen = strlen(inC);
+    if (inLen < 2) return @[];
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:160];
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        const char *k = t9Mode ? it.t9 : it.full;
+        size_t kl = strlen(k);
+        if (kl == 0 || kl > inLen) continue;
+        const char *hit = strstr(inC, k);
+        if (!hit) continue;
+        size_t pos = (size_t)(hit - inC);
+        NSString *w = [NSString stringWithUTF8String:it.word];
+        NSUInteger cl = w.length;
+        if (cl == 0) continue;
+        if (cl == 1 && it.freq < 3000) continue;
+        if (cl >= 2 && it.freq < 500) continue;
+        double score = 1600000000.0 + (double)cl * 14000000.0
+                     - (double)pos * 600000.0
+                     + log((double)it.freq + 1.0) * 20.0
+                     + (pos == 0 ? 15000000.0 : 0.0)
+                     + (kl == inLen ? 30000000.0 : 0.0);
+        [items addObject:@{@"w": w, @"s": @(score)}];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return [a[@"w"] compare:b[@"w"]];
+    }];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:limit];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:it];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -801,6 +849,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         for (NSDictionary *ch in chunks) {
             double score = 1800000000.0 + [ch[@"s"] doubleValue];
             [items addObject:@{@"w": ch[@"w"], @"s": @(score), @"exact": @1}];
+        }
+    }
+
+    // 3.6) 任意位置词组与高频单字：长句中间夹的「有」「袜子」「吗」照样进候选
+    if (inLen >= 2) {
+        NSArray<NSDictionary *> *subs = [self substringCandidatesForInput:input t9Mode:t9Mode limit:24];
+        for (NSDictionary *it in subs) {
+            [items addObject:@{@"w": it[@"w"], @"s": it[@"s"], @"exact": @1}];
         }
     }
 

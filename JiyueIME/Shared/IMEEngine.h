@@ -39,6 +39,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSDictionary *> *)leadingPhraseCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
 /// 判断候选词是否只是当前输入的前缀词组，返回其占用的输入键串；完整命中返回 nil
 - (NSString * _Nullable)prefixKeyForWord:(NSString *)word input:(NSString *)input;
+/// 任意位置子串候选：长输入中间的词组与高频单字也能出现（64426968929462 → 你好 / 有 / 袜子 / 吗）
+- (NSArray<NSDictionary *> *)substringCandidatesForInput:(NSString *)input
+                                                   t9Mode:(BOOL)t9Mode
+                                                    limit:(NSInteger)limit;
 /// 常用高频短语 + 个人整句记忆（左下角「常用」面板用）
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit;
 /// 取上下文末尾连续中文
