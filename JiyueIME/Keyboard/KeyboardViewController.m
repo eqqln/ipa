@@ -82,6 +82,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) NSMutableString *recentChinese;
 @property (nonatomic, strong) NSMutableString *recentPinyin;
 @property (nonatomic, strong) NSDate *recentCommitTime;
+@property (nonatomic, assign) NSInteger modeHoldToken;
+@property (nonatomic, assign) BOOL modeHoldConfirmed;
+@property (nonatomic, assign) NSInteger modePendingIndex;
+@property (nonatomic, strong) UIView *modeToast;
 @end
 
 @implementation KeyboardViewController
@@ -122,6 +126,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.sidePad = 0;
     self.selectedCandidateIndex = 0;
     self.abcSelectMode = NO;
+    self.modeHoldToken = 0;
+    self.modeHoldConfirmed = NO;
+    self.modePendingIndex = -1;
 
     self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = NO;
@@ -602,14 +609,111 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [b setTitleColor:active ? [UIColor whiteColor] : sk.textColor forState:UIControlStateNormal];
         b.backgroundColor = active ? sk.accent : [UIColor whiteColor];
         b.layer.cornerRadius = 5;
+        if (i == self.modePendingIndex) {
+            b.layer.borderWidth = 2;
+            b.layer.borderColor = [sk.accent CGColor];
+        }
         b.tag = 3000 + i;
+        [b addTarget:self action:@selector(modeTouchDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(modeTouchCancel:) forControlEvents:UIControlEventTouchDragExit | UIControlEventTouchCancel];
         [b addTarget:self action:@selector(tapMode:) forControlEvents:UIControlEventTouchUpInside];
         [self.modeBar addSubview:b];
     }
 }
 
+#pragma mark - 模式栏防误触（蹭到不切换，长按或二次确认才生效）
+
+- (void)cancelModeHold {
+    self.modeHoldToken++;
+}
+
+- (void)modeTouchDown:(UIButton *)sender {
+    [self cancelModeHold];
+    self.modeHoldConfirmed = NO;
+    NSInteger token = self.modeHoldToken;
+    IMESkin *sk = [IMESkin shared];
+    sender.backgroundColor = [sk.accent colorWithAlphaComponent:0.28];
+    sender.layer.borderWidth = 1.5;
+    sender.layer.borderColor = [sk.accent CGColor];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        KeyboardViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.modeHoldToken != token) return;
+        if (![sender isDescendantOfView:strongSelf.modeBar]) return;
+        strongSelf.modeHoldConfirmed = YES;
+        [strongSelf clearModePending];
+        [strongSelf hideModeToast];
+        [strongSelf performModeAction:sender.tag - 3000];
+        [strongSelf rebuildModeBar];
+    });
+}
+
+- (void)modeTouchCancel:(UIButton *)sender {
+    [self cancelModeHold];
+    [self rebuildModeBar];
+}
+
 - (void)tapMode:(UIButton *)sender {
+    [self cancelModeHold];
+    if (self.modeHoldConfirmed) {
+        self.modeHoldConfirmed = NO;
+        return;
+    }
     NSInteger idx = sender.tag - 3000;
+    [self rebuildModeBar];
+    if (self.modePendingIndex == idx) {
+        [self clearModePending];
+        [self hideModeToast];
+        [self performModeAction:idx];
+    } else {
+        self.modePendingIndex = idx;
+        [self rebuildModeBar];
+        [self showModeToast:@"再点一次或长按切换"];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            KeyboardViewController *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.modePendingIndex == idx) {
+                [strongSelf clearModePending];
+                [strongSelf hideModeToast];
+                [strongSelf rebuildModeBar];
+            }
+        });
+    }
+}
+
+- (void)clearModePending {
+    self.modePendingIndex = -1;
+}
+
+- (void)hideModeToast {
+    if (self.modeToast) {
+        [self.modeToast removeFromSuperview];
+        self.modeToast = nil;
+    }
+}
+
+- (void)showModeToast:(NSString *)text {
+    [self hideModeToast];
+    IMESkin *sk = [IMESkin shared];
+    CGFloat bw = 152.0, bh = 22.0;
+    CGFloat y = self.modeBar.frame.origin.y - bh - 2.0;
+    UIView *toast = [[UIView alloc] initWithFrame:CGRectMake(
+        self.modeBar.frame.origin.x + (self.modeBar.bounds.size.width - bw) / 2.0, y, bw, bh)];
+    toast.backgroundColor = [sk.accent colorWithAlphaComponent:0.92];
+    toast.layer.cornerRadius = 6;
+    UILabel *lbl = [[UILabel alloc] initWithFrame:toast.bounds];
+    lbl.text = text;
+    lbl.textColor = [UIColor whiteColor];
+    lbl.font = [UIFont boldSystemFontOfSize:11];
+    lbl.textAlignment = NSTextAlignmentCenter;
+    [toast addSubview:lbl];
+    [self.view addSubview:toast];
+    self.modeToast = toast;
+}
+
+- (void)performModeAction:(NSInteger)idx {
     if (idx == 7) {
         [self cycleHandMode];
         return;
