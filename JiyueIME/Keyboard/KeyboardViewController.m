@@ -73,6 +73,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *editingPhrases;
 @property (nonatomic, assign) CGFloat panStartHeight;
 @property (nonatomic, assign) BOOL panActive;
+@property (nonatomic, strong) NSTimer *deleteRepeatTimer;
+@property (nonatomic, assign) BOOL deleteDidRepeat;
+@property (nonatomic, assign) NSInteger deleteHoldingTag;
 @property (nonatomic, strong) NSMutableString *recentChinese;
 @property (nonatomic, strong) NSMutableString *recentPinyin;
 @property (nonatomic, strong) NSDate *recentCommitTime;
@@ -1419,7 +1422,14 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     b.layer.shadowColor = [UIColor colorWithRed:0 green:0 blue:0 alpha:0.10].CGColor;
     b.layer.shadowOffset = CGSizeMake(0, 1);
     b.layer.shadowRadius = 0;
-    [b addTarget:self action:@selector(tapKey:) forControlEvents:UIControlEventTouchUpInside];
+    if ([title isEqualToString:@"删除"]) {
+        // 轻点一下删一格；按住 0.34 秒后进入连续快速删除
+        [b addTarget:self action:@selector(deleteTouchDown:) forControlEvents:UIControlEventTouchDown];
+        [b addTarget:self action:@selector(deleteTouchUp:) forControlEvents:UIControlEventTouchUpInside];
+        [b addTarget:self action:@selector(deleteTouchCancel:) forControlEvents:UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    } else {
+        [b addTarget:self action:@selector(tapKey:) forControlEvents:UIControlEventTouchUpInside];
+    }
     if ([title isEqualToString:@"大写"] || [title isEqualToString:@"选词"]) {
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                         action:@selector(handleShiftLongPress:)];
@@ -1508,7 +1518,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.mode == IMEKeyboardModeChinese9) {
         [self drawRow:@[@"1 标点", @"2 abc", @"3 def"] y:topGap rowH:rowH indent:0 specials:nil];
         [self drawRow:@[@"4 ghi", @"5 jkl", @"6 mno"] y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
-        [self drawRow:@[@"7 pqrs", @"8 tuv", @"9 wxyz"] y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:nil];
+        [self drawRow:@[@"7 pqrs", @"8 tuv", @"9 wxyz", @"删除"]
+                    y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(3)]];
         [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
         return;
     }
@@ -1596,7 +1607,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     x += unit * 1.2 + gap;
     [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 2.7, rowH) special:NO tag:2004];
     x += unit * 2.7 + gap;
-    [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2006];
+    // 空格右边：中文出句号「。」，英文出小数点「.」；删除键保留在第三排
+    NSString *periodTitle = (self.mode == IMEKeyboardModeEnglish26) ? @"." : @"。";
+    [self makeKey:periodTitle frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2006];
     x += unit * 1.4 + gap;
     [self makeKey:@"回车" frame:CGRectMake(x, y, unit * 1.95, rowH) special:YES tag:2005];
 }
@@ -1683,6 +1696,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             [self reloadCandidates];
             [self reloadPredictions];
         }
+        return;
+    }
+    if (tag == 2006) {
+        NSString *p = [t isEqualToString:@"."] ? @"." : @"。";
+        if (self.abcSelectMode) { self.abcSelectMode = NO; [self layoutTopBar]; [self rebuildKeys]; }
+        if (self.composing.length > 0) {
+            if (self.candidates.count) [self tapCandidateAtIndex:0];
+            else [self clearComposing];
+        }
+        [self.textDocumentProxy insertText:p];
+        [self resetRecentSentence];
+        [self reloadPredictions];
         return;
     }
     if ([t isEqualToString:@"删除"]) {
@@ -1785,6 +1810,68 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
 }
 
+#pragma mark - 删除键：轻点单删 / 按住连续快删
+
+- (void)stopDeleteRepeat {
+    if (self.deleteRepeatTimer) {
+        [self.deleteRepeatTimer invalidate];
+        self.deleteRepeatTimer = nil;
+    }
+}
+
+- (void)deleteTouchDown:(UIButton *)sender {
+    [self stopDeleteRepeat];
+    self.deleteDidRepeat = NO;
+    self.deleteHoldingTag = sender.tag;
+    self.deleteRepeatTimer = [NSTimer scheduledTimerWithTimeInterval:0.34
+                                                              target:self
+                                                            selector:@selector(deleteRepeatBegin:)
+                                                            userInfo:nil
+                                                             repeats:NO];
+}
+
+- (void)deleteRepeatBegin:(NSTimer *)timer {
+    [self stopDeleteRepeat];
+    self.deleteDidRepeat = YES;
+    [self performDeleteOnceForTag:self.deleteHoldingTag];
+    self.deleteRepeatTimer = [NSTimer scheduledTimerWithTimeInterval:0.075
+                                                              target:self
+                                                            selector:@selector(deleteRepeatTick:)
+                                                            userInfo:nil
+                                                             repeats:YES];
+}
+
+- (void)deleteRepeatTick:(NSTimer *)timer {
+    [self performDeleteOnceForTag:self.deleteHoldingTag];
+}
+
+- (void)performDeleteOnceForTag:(NSInteger)tag {
+    if (tag == 2012) {
+        [self.handwritingView deleteLastChar];
+        [self handwritingChanged];
+        return;
+    }
+    if (self.abcSelectMode) {
+        self.abcSelectMode = NO;
+        [self layoutTopBar];
+        [self rebuildKeys];
+        return;
+    }
+    [self doBackspace];
+}
+
+- (void)deleteTouchUp:(UIButton *)sender {
+    BOOL repeated = self.deleteDidRepeat;
+    [self stopDeleteRepeat];
+    self.deleteDidRepeat = NO;
+    if (!repeated) [self performDeleteOnceForTag:sender.tag];
+}
+
+- (void)deleteTouchCancel:(UIButton *)sender {
+    [self stopDeleteRepeat];
+    self.deleteDidRepeat = NO;
+}
+
 - (void)clearComposing {
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
@@ -1795,11 +1882,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [self stopDeleteRepeat];
     [self cancelVoice];
     [[IMEStore shared] flush];
 }
 
 - (void)dealloc {
+    [self stopDeleteRepeat];
     [self cancelVoice];
     [[IMEStore shared] flush];
 }
