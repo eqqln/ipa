@@ -90,7 +90,9 @@ echo "扩展 IsASCIICapable: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NS
 echo "扩展 PrefersRightToLeft: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:PrefersRightToLeft' "$EXT_PLIST")"
 echo "扩展 RequestsOpenAccess: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess' "$EXT_PLIST")"
 
-strings "$EXT/JiyueKeyboard" | grep -q "$PRINCIPAL" || { echo "扩展入口类 $PRINCIPAL 未编入二进制"; exit 1; }
+if ! (strings "$EXT/JiyueKeyboard" 2>/dev/null | grep -q "$PRINCIPAL") && ! grep -a -q "$PRINCIPAL" "$EXT/JiyueKeyboard"; then
+  echo "扩展入口类 $PRINCIPAL 未编入二进制"; exit 1
+fi
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")" = "XPC!" || { echo "扩展 PackageType 错误"; exit 1; }
 test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")" = "com.apple.keyboard-service" || { echo "扩展注册点错误"; exit 1; }
 HOST_BID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
