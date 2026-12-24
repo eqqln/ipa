@@ -33,8 +33,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSString *> *)syllablesForInput:(NSString *)input;
 /// 逐音选字：给出首个音节的全部同音候选，按词频排序
 - (NSArray<NSString *> *)syllableCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
+/// 拼音自选（整串多音读法）：完整覆盖当前按键的所有标准拼音组合，整音节优先、拆音节垫后
+/// 九键 9264 → yang / wang / zang / ya ni / wa ni …；九键 326 → fa / da …
+- (NSArray<NSString *> *)pinyinReadingsForInput:(NSString *)input limit:(NSInteger)limit;
 /// 拼音自选：当前输入串所有可能的音节读法（九键 326 → fa / da …），供顶栏点选
 - (NSArray<NSString *> *)pinyinOptionsForInput:(NSString *)input limit:(NSInteger)limit;
+/// 单个拼音对应的输入键串（九键 yang → 9264，26 键 yang → yang）
+- (NSString *)keyForPinyin:(NSString *)pinyin t9Mode:(BOOL)t9Mode;
 /// 指定拼音的全部同音单字，按词频排序（fa → 法 / 发 / 罚 …）
 - (NSArray<NSString *> *)charactersForPinyin:(NSString *)pinyin limit:(NSInteger)limit;
 /// 判断候选字是否只对应输入的首音节（用于逐音上屏后保留剩余拼音）

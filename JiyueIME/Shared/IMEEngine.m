@@ -159,6 +159,49 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return 0;
 }
 
+/* 音节切分 DP：第一目标「音节数最少」，第二目标「同音节数内真实单字词频最高」。
+   每段固定重罚 10000 远大于词频项（log 累加 < 20），确保完整音节永远压过拆拼：
+   九键 9264 → 9264(yang)，不会被切成 92(ya/wa) + 64(ni)。
+   返回的是输入键串分段（九键为数字串，26 键为拼音字母），供词库索引与顶栏回显共用。 */
+static NSArray<NSString *> *imeSyllableDP(NSString *raw,
+                                          BOOL t9Mode,
+                                          NSSet<NSString *> *fullKeys,
+                                          NSDictionary<NSString *, NSString *> *t9Syllable,
+                                          NSDictionary<NSString *, NSNumber *> *weights) {
+    NSUInteger len = raw.length;
+    if (len == 0) return @[];
+    NSMutableArray<NSNumber *> *best = [NSMutableArray arrayWithCapacity:len + 1];
+    NSMutableArray<NSArray<NSString *> *> *parts = [NSMutableArray arrayWithCapacity:len + 1];
+    for (NSUInteger i = 0; i <= len; i++) {
+        [best addObject:@(-1e18)];
+        [parts addObject:@[]];
+    }
+    best[0] = @0.0;
+    for (NSUInteger pos = 0; pos < len; pos++) {
+        double base = [best[pos] doubleValue];
+        if (base < -1e17) continue;
+        for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
+            if (t9Mode && L < 2) continue; // 九键单个数字不是完整音节
+            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
+            NSString *canonical = nil;
+            if (t9Mode) canonical = t9Syllable[seg];
+            else if ([fullKeys containsObject:seg]) canonical = seg;
+            if (canonical.length == 0) continue;
+            double w = [weights[canonical] doubleValue];
+            if (w <= 0) w = 1000.0;
+            double score = base - 10000.0 + log(w + 1.0) + (double)L * 0.05
+                         - (!t9Mode && L == 1 ? 1.0 : 0.0);
+            if (score > [best[pos + L] doubleValue]) {
+                best[pos + L] = @(score);
+                NSMutableArray *np = [parts[pos] mutableCopy];
+                [np addObject:seg];
+                parts[pos + L] = np;
+            }
+        }
+    }
+    return parts[len];
+}
+
 @implementation IMEEngine
 
 + (instancetype)shared {
@@ -241,13 +284,13 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             NSString *tk = [NSString stringWithUTF8String:firstT9];
             [_syllableKeysFull addObject:fk];
             [_syllableKeysT9 addObject:tk];
-            NSNumber *oldF = _syllableWeightFull[fk];
-            if (!oldF || freq > oldF.intValue) _syllableWeightFull[fk] = @(freq);
-            NSNumber *oldT = _syllableWeightT9[tk];
-            if (!oldT || freq > oldT.intValue) _syllableWeightT9[tk] = @(freq);
             if (syl == 1 && word[0] != '\0') {
                 NSString *ch = [NSString stringWithUTF8String:word];
                 if (ch.length == 1) {
+                    // 音节权重只累加真实单字词频，剔除 900000 级人工短语权重。
+                    // 旧写法把短语权重混进来，所有音节权重趋同，DP 会因为「多切一段多赚一次 log(w)」
+                    // 把完整音节 9264(yang) 硬切成 92(ya/wa) + 64(ni)。
+                    _syllableWeightFull[fk] = @(_syllableWeightFull[fk].intValue + freq);
                     NSDictionary *entry = @{@"w": ch, @"f": @(freq)};
                     NSMutableArray<NSDictionary *> *af = _syllableCharsFull[fk];
                     if (!af) { af = [NSMutableArray array]; _syllableCharsFull[fk] = af; }
@@ -300,6 +343,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     _displayFullKeys = dfKeys;
     _displayT9Syllable = dtSyl;
     _displayT9Weight = dtW;
+    _syllableWeightT9 = [dtW mutableCopy];
 
     int b = kIMEBigramCount;
     _bigrams = (IMEBigramItem *)calloc((size_t)b, sizeof(IMEBigramItem));
@@ -333,38 +377,10 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 
 - (NSArray<NSString *> *)syllablesForInput:(NSString *)input {
     NSString *raw = imeNormalizeInput(input ?: @"");
-    NSUInteger len = raw.length;
-    if (len == 0) return @[];
+    if (raw.length == 0) return @[];
     BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
-    NSSet<NSString *> *keys = t9Mode ? self.syllableKeysT9 : self.syllableKeysFull;
-    NSDictionary<NSString *, NSNumber *> *weights = t9Mode ? self.syllableWeightT9 : self.syllableWeightFull;
-
-    NSMutableArray<NSNumber *> *best = [NSMutableArray arrayWithCapacity:len + 1];
-    NSMutableArray<NSArray<NSString *> *> *parts = [NSMutableArray arrayWithCapacity:len + 1];
-    for (NSUInteger i = 0; i <= len; i++) {
-        [best addObject:@(-1e18)];
-        [parts addObject:@[]];
-    }
-    best[0] = @0.0;
-    for (NSUInteger pos = 0; pos < len; pos++) {
-        double base = [best[pos] doubleValue];
-        if (base < -1e17) continue;
-        for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
-            if (t9Mode && L < 2) continue; // 九键单个数字不是完整音节
-            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
-            if (![keys containsObject:seg]) continue;
-            double w = (double)weights[seg].intValue;
-            // 每段固定惩罚：优先用更少、更长的真实音节覆盖整串，避免 nihao 被切成 ni ha o
-            double score = base + log(w + 1.0) - 10.0;
-            if (score > [best[pos + L] doubleValue]) {
-                best[pos + L] = @(score);
-                NSMutableArray *np = [parts[pos] mutableCopy];
-                [np addObject:seg];
-                parts[pos + L] = np;
-            }
-        }
-    }
-    NSArray<NSString *> *res = parts[len];
+    NSArray<NSString *> *res = imeSyllableDP(raw, t9Mode, self.syllableKeysFull,
+                                             self.displayT9Syllable, self.syllableWeightFull);
     return res.count ? res : @[raw];
 }
 
@@ -403,36 +419,83 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return out;
 }
 
-#pragma mark - 拼音自选（同键多拼音，如九键 326 → fa / da）
+#pragma mark - 拼音自选（整串多音读法，如九键 9264 → yang / wang / zang / ya ni …）
 
-- (NSArray<NSString *> *)pinyinOptionsForInput:(NSString *)input limit:(NSInteger)limit {
+/* 枚举「完整覆盖整串输入」的全部标准拼音读法：
+   迭代加深保证先列 1 个整体音节（9264 → yang / wang / zang），
+   再列 2 个及以上音节拆法（ya ni / wa ni …），同段数按真实单字词频排序。
+   顶栏把这些读法全部做成可点选 chip，点哪个就出哪个读音的字。 */
+- (NSArray<NSString *> *)pinyinReadingsForInput:(NSString *)input limit:(NSInteger)limit {
     NSString *raw = imeNormalizeInput(input ?: @"");
-    if (raw.length == 0) return @[];
+    if (raw.length == 0 || limit <= 0) return @[];
     BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
-    NSMutableDictionary<NSString *, NSNumber *> *best = [NSMutableDictionary dictionary];
-    NSInteger maxL = MIN((NSInteger)raw.length, 6);
-    for (NSInteger L = 1; L <= maxL; L++) {
-        NSString *prefix = [raw substringToIndex:(NSUInteger)L];
-        for (int i = 0; i < kIMEDisplaySyllableCount; i++) {
-            NSString *s = [NSString stringWithUTF8String:kIMEDisplaySyllables[i]];
-            NSString *key = t9Mode ? imeT9OfPinyin(s) : s;
-            if (![key isEqualToString:prefix]) continue;
-            double w = 1000.0;
-            const char *syl = kIMEDisplaySyllables[i];
-            for (int j = 0; j < self.builtinCount; j++) {
-                if (self.builtin[j].syllables == 1 && strcmp(self.builtin[j].full, syl) == 0) {
-                    w = (double)self.builtin[j].freq; break;
+    NSUInteger len = raw.length;
+
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byKey =
+        [NSMutableDictionary dictionaryWithCapacity:300];
+    for (int i = 0; i < kIMEDisplaySyllableCount; i++) {
+        NSString *s = [NSString stringWithUTF8String:kIMEDisplaySyllables[i]];
+        NSString *k = t9Mode ? imeT9OfPinyin(s) : s;
+        NSMutableArray *arr = byKey[k];
+        if (!arr) { arr = [NSMutableArray array]; byKey[k] = arr; }
+        [arr addObject:s];
+    }
+
+    NSMutableArray<NSDictionary *> *found = [NSMutableArray arrayWithCapacity:64];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSInteger maxSegs = 1; maxSegs <= 4 && found.count < limit * 3; maxSegs++) {
+        __block NSInteger visited = 0;
+        __block void (^walk)(NSUInteger, NSMutableArray<NSString *> *, double, NSInteger);
+        walk = ^(NSUInteger pos, NSMutableArray<NSString *> *path, double score, NSInteger count) {
+            if (visited > 8000 || found.count >= 300) return;
+            if (pos == len) {
+                NSString *reading = [path componentsJoinedByString:@" "];
+                if (reading.length == 0 || [seen containsObject:reading]) return;
+                [seen addObject:reading];
+                double rank = -10000.0 * (double)count + score;
+                [found addObject:@{@"r": reading, @"s": @(rank), @"c": @(count)}];
+                return;
+            }
+            if (count >= maxSegs) return;
+            visited++;
+            NSUInteger maxL = MIN((NSUInteger)6, len - pos);
+            for (NSUInteger L = (t9Mode ? 2 : 1); L <= maxL; L++) {
+                NSString *key = [raw substringWithRange:NSMakeRange(pos, L)];
+                NSArray<NSString *> *syls = byKey[key];
+                if (syls.count == 0) continue;
+                for (NSString *s in syls) {
+                    double w = [self.syllableWeightFull[s] doubleValue];
+                    if (w <= 0) w = 1000.0;
+                    [path addObject:s];
+                    walk(pos + L, path, score + log(w + 1.0) + (double)L * 0.05, count + 1);
+                    [path removeLastObject];
                 }
             }
-            double score = log(w + 1.0) + (double)L * 12.0;
-            NSNumber *old = best[s];
-            if (!old || score > old.doubleValue) best[s] = @(score);
-        }
+        };
+        walk(0, [NSMutableArray array], 0.0, 0);
     }
-    NSArray<NSString *> *sorted = [best keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
-        return [b compare:a];
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return [a[@"r"] compare:b[@"r"]];
     }];
-    return [sorted subarrayWithRange:NSMakeRange(0, MIN(limit, (NSInteger)sorted.count))];
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:MIN(limit, (NSInteger)found.count)];
+    for (NSDictionary *d in found) {
+        [out addObject:d[@"r"]];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
+- (NSArray<NSString *> *)pinyinOptionsForInput:(NSString *)input limit:(NSInteger)limit {
+    return [self pinyinReadingsForInput:input limit:limit];
+}
+
+- (NSString *)keyForPinyin:(NSString *)pinyin t9Mode:(BOOL)t9Mode {
+    NSString *flat = [[pinyin lowercaseString] stringByReplacingOccurrencesOfString:@"'" withString:@""];
+    flat = [flat stringByReplacingOccurrencesOfString:@" " withString:@""];
+    return t9Mode ? imeT9OfPinyin(flat) : flat;
 }
 
 - (NSArray<NSString *> *)charactersForPinyin:(NSString *)pinyin limit:(NSInteger)limit {
@@ -522,6 +585,10 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 
 - (NSString *)pinyinForSyllableKey:(NSString *)key t9Mode:(BOOL)t9Mode {
     if (key.length == 0) return @"";
+    if (t9Mode) {
+        NSString *s = self.displayT9Syllable[key];
+        if (s.length) return s;
+    }
     for (int i = 0; i < self.builtinCount; i++) {
         IMEBuiltinItem it = self.builtin[i];
         const char *k = t9Mode ? it.firstT9 : it.firstFull;
@@ -532,45 +599,11 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     return key;
 }
 
-/* 顶栏专用音节切分：以「音节数最少」为第一目标，词频只做同音节数内的微调。
-   旧算法把高频短音节（fa + n）压过完整音节（fan），导致顶栏冒出单字母；
-   这里改成每段固定重罚 + 单字母追加惩罚，保证 nihao → ni hao、nihaochifanlema → ni hao chi fan le ma。 */
+/* 顶栏专用音节切分：与候选索引共用「整音节优先」DP，
+   保证 9264 → yang、64426 → ni hao、nihaochifanlema → ni hao chi fan le ma。 */
 - (NSArray<NSString *> *)displaySyllablesForInput:(NSString *)raw t9Mode:(BOOL)t9Mode {
-    NSUInteger len = raw.length;
-    if (len == 0) return @[];
-    NSDictionary<NSString *, NSNumber *> *weights = t9Mode ? self.displayT9Weight : self.syllableWeightFull;
-    NSMutableArray<NSNumber *> *best = [NSMutableArray arrayWithCapacity:len + 1];
-    NSMutableArray<NSArray<NSString *> *> *parts = [NSMutableArray arrayWithCapacity:len + 1];
-    for (NSUInteger i = 0; i <= len; i++) {
-        [best addObject:@(-1e18)];
-        [parts addObject:@[]];
-    }
-    best[0] = @0.0;
-    for (NSUInteger pos = 0; pos < len; pos++) {
-        double base = [best[pos] doubleValue];
-        if (base < -1e17) continue;
-        for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
-            if (t9Mode && L < 2) continue;
-            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
-            double w;
-            if (t9Mode) {
-                if (!self.displayT9Syllable[seg]) continue;
-                w = [weights[seg] doubleValue];
-            } else {
-                if (![self.displayFullKeys containsObject:seg]) continue;
-                w = [weights[seg] doubleValue];
-            }
-            double singlePenalty = (!t9Mode && L == 1) ? 30.0 : 0.0;
-            double score = base - 8.0 + log(w + 1.0) * 0.6 + (double)L * 0.3 - singlePenalty;
-            if (score > [best[pos + L] doubleValue]) {
-                best[pos + L] = @(score);
-                NSMutableArray *np = [parts[pos] mutableCopy];
-                [np addObject:seg];
-                parts[pos + L] = np;
-            }
-        }
-    }
-    return parts[len];
+    return imeSyllableDP(raw, t9Mode, self.displayFullKeys,
+                         self.displayT9Syllable, self.syllableWeightFull);
 }
 
 - (NSString *)pinyinDisplayForInput:(NSString *)input

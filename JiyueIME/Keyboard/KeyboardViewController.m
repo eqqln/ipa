@@ -834,6 +834,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [sv addSubview:clear];
         x += 52;
 
+        // 整串多音读法全摊开：9264 → yang / wang / zang / ya ni / wa ni …，整体优先、拆拼垫后
+        if (self.pinyinOptions.count > 1) {
+            for (NSString *opt in self.pinyinOptions) {
+                BOOL chosen = [opt isEqualToString:self.pinyinChoice];
+                CGFloat cw = MAX(42, opt.length * 8.0 + 16.0);
+                UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+                chip.frame = CGRectMake(x, 5, cw, h - 10);
+                [chip setTitle:opt forState:UIControlStateNormal];
+                chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+                [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+                chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
+                chip.layer.cornerRadius = 5;
+                chip.layer.borderWidth = 1;
+                chip.layer.borderColor = [sk.accent CGColor];
+                objc_setAssociatedObject(chip, "ime_pinyin", opt, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                [chip addTarget:self action:@selector(tapPinyinChoice:) forControlEvents:UIControlEventTouchUpInside];
+                [sv addSubview:chip];
+                x += cw + 4;
+            }
+        }
         // 逐音节自选：hui lai / zou kai 点哪个音节就出哪个音节的全部同音字
         if (self.syllablePickPinyin.count >= 2) {
             for (NSInteger si = 0; si < (NSInteger)self.syllablePickPinyin.count; si++) {
@@ -853,23 +873,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
                 [chip addTarget:self action:@selector(tapSyllablePick:) forControlEvents:UIControlEventTouchUpInside];
                 [sv addSubview:chip];
                 x += cw + 4;
-            }
-        } else if (self.pinyinOptions.count > 1) {
-            for (NSString *opt in self.pinyinOptions) {
-                BOOL chosen = [opt isEqualToString:self.pinyinChoice];
-                UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
-                chip.frame = CGRectMake(x, 5, 42, h - 10);
-                [chip setTitle:opt forState:UIControlStateNormal];
-                chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-                [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
-                chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
-                chip.layer.cornerRadius = 5;
-                chip.layer.borderWidth = 1;
-                chip.layer.borderColor = [sk.accent CGColor];
-                objc_setAssociatedObject(chip, "ime_pinyin", opt, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                [chip addTarget:self action:@selector(tapPinyinChoice:) forControlEvents:UIControlEventTouchUpInside];
-                [sv addSubview:chip];
-                x += 46;
             }
         }
 
@@ -941,6 +944,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     NSString *py = objc_getAssociatedObject(sender, "ime_pinyin");
     if (py.length == 0) return;
     self.pinyinChoice = [py isEqualToString:self.pinyinChoice] ? nil : py;
+    self.syllablePickIndex = -1;
     [self reloadCandidates];
 }
 
@@ -999,58 +1003,74 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [self layoutTopBar];
         return;
     }
-    // 逐音节自选：把当前输入切成 zou / kai、hui / lai 等音节，点任一音节出该音节全部同音字
-    if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0 &&
-        (self.mode == IMEKeyboardModeChinese9 || self.mode == IMEKeyboardModeChinese26)) {
-        BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
-        NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+    BOOL pinyinActive = (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0 &&
+                         (self.mode == IMEKeyboardModeChinese9 || self.mode == IMEKeyboardModeChinese26));
+    BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+    // 整串多音读法：完整覆盖当前按键的所有标准拼音（9264 → yang / wang / zang / ya ni …）
+    if (pinyinActive) {
+        self.pinyinOptions = [[IMEEngine shared] pinyinReadingsForInput:self.composing limit:10];
+        if (self.pinyinChoice.length && ![self.pinyinOptions containsObject:self.pinyinChoice]) {
+            self.pinyinChoice = nil;
+        }
+    } else {
+        self.pinyinChoice = nil;
+        self.pinyinOptions = @[];
+    }
+    // 逐音节自选：已选整串读法就按该读法切；否则按「整音节优先」默认切分（hui lai / zou kai）
+    if (pinyinActive) {
         NSMutableArray<NSString *> *keys = [NSMutableArray array];
         NSMutableArray<NSString *> *pys = [NSMutableArray array];
-        NSUInteger pos = 0;
-        for (NSString *seg in segs) {
-            if (seg.length == 0 || pos + seg.length > self.composing.length) continue;
-            if (![[self.composing substringWithRange:NSMakeRange(pos, seg.length)] isEqualToString:seg]) continue;
-            NSString *py = t9 ? [[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:YES] : seg;
-            if (py.length == 0) py = seg;
-            [keys addObject:seg];
-            [pys addObject:py];
-            pos += seg.length;
-        }
-        if (pos == self.composing.length && keys.count) {
-            self.syllablePickKeys = keys;
-            self.syllablePickPinyin = pys;
+        if (self.pinyinChoice.length) {
+            for (NSString *p in [self.pinyinChoice componentsSeparatedByString:@" "]) {
+                if (p.length == 0) continue;
+                NSString *k = [[IMEEngine shared] keyForPinyin:p t9Mode:t9];
+                if (k.length == 0) continue;
+                [keys addObject:k];
+                [pys addObject:p];
+            }
         } else {
-            self.syllablePickKeys = @[];
-            self.syllablePickPinyin = @[];
-            self.syllablePickIndex = -1;
+            NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+            NSUInteger pos = 0;
+            for (NSString *seg in segs) {
+                if (seg.length == 0 || pos + seg.length > self.composing.length) continue;
+                if (![[self.composing substringWithRange:NSMakeRange(pos, seg.length)] isEqualToString:seg]) continue;
+                NSString *py = t9 ? [[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:YES] : seg;
+                if (py.length == 0) py = seg;
+                [keys addObject:seg];
+                [pys addObject:py];
+                pos += seg.length;
+            }
         }
+        NSUInteger total = 0;
+        for (NSString *k in keys) total += k.length;
+        if (keys.count == 0 || total != self.composing.length) {
+            keys = [NSMutableArray array];
+            pys = [NSMutableArray array];
+        }
+        self.syllablePickKeys = keys;
+        self.syllablePickPinyin = pys;
         if (self.syllablePickIndex >= (NSInteger)keys.count) self.syllablePickIndex = -1;
+        // 点选多音节读法（如 ya ni）后直接进入首音节同音字，选完自动跳下一音节
+        if (self.syllablePickIndex < 0 && self.pinyinChoice.length && pys.count >= 2) {
+            self.syllablePickIndex = 0;
+        }
     } else {
         self.syllablePickKeys = @[];
         self.syllablePickPinyin = @[];
         self.syllablePickIndex = -1;
     }
     if (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickPinyin.count) {
-        self.pinyinChoice = nil;
         self.sentenceCandidates = @[];
         self.candidates = [[IMEEngine shared] charactersForPinyin:self.syllablePickPinyin[self.syllablePickIndex]
                                                             limit:60];
         [self layoutSentenceBar];
         [self layoutCandidateBar];
         [self layoutTopBar];
+        if (self.phraseEditorBar) [self showPhraseEditor];
         return;
     }
-    if (self.candidateSource != IMECandidateSourcePinyin || self.composing.length == 0) {
-        self.pinyinChoice = nil;
-        self.pinyinOptions = @[];
-    } else {
-        self.pinyinOptions = [[IMEEngine shared] pinyinOptionsForInput:self.composing limit:8];
-        if (self.pinyinChoice.length && ![self.pinyinOptions containsObject:self.pinyinChoice]) {
-            self.pinyinChoice = nil;
-        }
-    }
     if (self.pinyinChoice.length) {
-        // 拼音自选：点顶栏 fa / da 后，下面只出这一读音的同音单字（fa → 法 / 发 / 罚…）
+        // 拼音自选：点顶栏 yang / wang / zang 后只出这一读音的同音单字（yang → 阳 / 杨 / 洋…）
         self.sentenceCandidates = @[];
         self.candidates = [[IMEEngine shared] charactersForPinyin:self.pinyinChoice limit:60];
         [self layoutSentenceBar];
@@ -1906,21 +1926,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [self reloadPredictions];
         return;
     }
-    // 拼音自选上屏：点顶栏 fa 后选中「法」，只消耗 fa 对应的按键，余下按键继续拼
+    // 拼音自选上屏：点顶栏 yang 选中「阳」，只消耗这一整读音对应的按键，余下继续拼
     if (self.pinyinChoice.length && word.length == 1 &&
         self.candidateSource == IMECandidateSourcePinyin) {
         BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
-        static const int t9map[26] = {2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,7,8,8,8,9,9,9,9};
-        NSString *consume = self.pinyinChoice;
-        if (t9) {
-            NSMutableString *digits = [NSMutableString string];
-            NSString *low = [self.pinyinChoice lowercaseString];
-            for (NSInteger i = 0; i < low.length; i++) {
-                unichar c = [low characterAtIndex:i];
-                if (c >= 'a' && c <= 'z') [digits appendFormat:@"%d", t9map[c - 'a']];
-            }
-            consume = digits;
-        }
+        NSString *consume = [[IMEEngine shared] keyForPinyin:self.pinyinChoice t9Mode:t9];
         NSString *ctx = [self currentContext];
         [self.textDocumentProxy insertText:word];
         [[IMEEngine shared] learnSelection:word forInput:self.pinyinChoice];
