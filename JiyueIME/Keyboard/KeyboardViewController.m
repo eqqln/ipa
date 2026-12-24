@@ -1516,8 +1516,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
 
     if (self.mode == IMEKeyboardModeChinese9) {
-        [self drawRow:@[@"1 标点", @"2 abc", @"3 def"] y:topGap rowH:rowH indent:0 specials:nil];
-        [self drawRow:@[@"4 ghi", @"5 jkl", @"6 mno"] y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
+        // 四列对齐：3 / 6 / 9 竖成一线，右侧功能列「清空 / 数字 / 删除」也竖成一线
+        [self drawRow:@[@"1 标点", @"2 abc", @"3 def", @"清空"]
+                    y:topGap rowH:rowH indent:0 specials:@[@(3)]];
+        [self drawRow:@[@"4 ghi", @"5 jkl", @"6 mno", @"数字"]
+                    y:topGap + rowH + gap rowH:rowH indent:0 specials:@[@(3)]];
         [self drawRow:@[@"7 pqrs", @"8 tuv", @"9 wxyz", @"删除"]
                     y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(3)]];
         [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
@@ -1652,6 +1655,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
     if (tag == 2002) {
         [self setMode:self.mode == IMEKeyboardModeNumbers ? IMEKeyboardModeChinese9 : IMEKeyboardModeNumbers];
+        return;
+    }
+    if ([t isEqualToString:@"清空"]) {
+        [self clearAllInputText];
         return;
     }
     if (tag == 2010) {
@@ -1875,6 +1882,25 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)clearComposing {
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
+    [self resetRecentSentence];
+    [self reloadCandidates];
+    [self reloadPredictions];
+}
+
+- (void)clearAllInputText {
+    // 一键清空：先清掉未上屏拼音，再把光标前的已上屏文字整段删净
+    [self clearComposing];
+    self.abcSelectMode = NO;
+    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
+    NSString *before = proxy.documentContextBeforeInput;
+    NSUInteger chars = 0;
+    NSRange r = NSMakeRange(0, 0);
+    while (r.location < before.length) {
+        r = [before rangeOfComposedCharacterSequenceAtIndex:r.location];
+        chars++;
+        r.location = NSMaxRange(r);
+    }
+    for (NSUInteger i = 0; i < chars; i++) [proxy deleteBackward];
     [self resetRecentSentence];
     [self reloadCandidates];
     [self reloadPredictions];
