@@ -490,6 +490,36 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self layoutTopBar];
 }
 
+/* 九键内部用 T9 数字串匹配词库，但拼写区给用户看拼音字母：
+   有候选时显示首选词拼音（如 644 → nihao），无候选时显示按键字母组（如 mno ghi ghi） */
+- (NSString *)composingDisplayText {
+    if (self.composing.length == 0) return @"";
+    if (self.mode != IMEKeyboardModeChinese9 || self.candidateSource != IMECandidateSourcePinyin) {
+        return self.composing;
+    }
+    BOOL allDigits = YES;
+    for (NSInteger i = 0; i < self.composing.length; i++) {
+        unichar c = [self.composing characterAtIndex:i];
+        if (c < '2' || c > '9') { allDigits = NO; break; }
+    }
+    if (!allDigits) return self.composing;
+
+    if (self.candidates.count > 0) {
+        NSString *py = [[IMEEngine shared] pinyinForWord:self.candidates[0]];
+        if (py.length) {
+            NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
+            if (flat.length) return flat;
+        }
+    }
+    static const char *groups[10] = {"", "", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"};
+    NSMutableArray *parts = [NSMutableArray arrayWithCapacity:self.composing.length];
+    for (NSInteger i = 0; i < self.composing.length; i++) {
+        int d = (int)([self.composing characterAtIndex:i] - '0');
+        if (d >= 2 && d <= 9) [parts addObject:[NSString stringWithUTF8String:groups[d]]];
+    }
+    return [parts componentsJoinedByString:@" "];
+}
+
 - (void)layoutTopBar {
     UIScrollView *sv = self.topScroll;
     for (UIView *v in sv.subviews) [v removeFromSuperview];
@@ -498,12 +528,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMESkin *sk = [IMESkin shared];
 
     if (self.composing.length > 0) {
-        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 240, h)];
-        lab.text = self.composing;
+        NSString *display = [self composingDisplayText];
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
+        lab.text = display;
         lab.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
         lab.textColor = sk.accent;
         [sv addSubview:lab];
-        x += MIN(250, [self.composing sizeWithAttributes:@{NSFontAttributeName: lab.font}].width + 24);
+        x += MIN(310, [display sizeWithAttributes:@{NSFontAttributeName: lab.font}].width + 24);
 
         UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
         clear.frame = CGRectMake(x, 4, 44, h - 8);
@@ -589,6 +620,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.candidates = @[];
     }
     [self layoutCandidateBar];
+    [self layoutTopBar];
 }
 
 - (void)layoutCandidateBar {
@@ -748,6 +780,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)commitCandidate:(NSString *)word {
     NSString *input = self.composing;
+    if (self.mode == IMEKeyboardModeChinese9 && self.candidateSource == IMECandidateSourcePinyin) {
+        NSString *py = [[IMEEngine shared] pinyinForWord:word];
+        if (py.length) input = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
+    }
     NSString *ctx = [self currentContext];
     [self.textDocumentProxy insertText:word];
     [[IMEEngine shared] learnSelection:word forInput:input];
