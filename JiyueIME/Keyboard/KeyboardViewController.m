@@ -42,6 +42,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) UIView *modeBar;
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
+@property (nonatomic, strong) UIView *contentBg;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
 @property (nonatomic, strong) UIButton *nextKeyboardButton;
 @property (nonatomic, strong) IMEHandwritingView *handwritingView;
@@ -104,12 +105,15 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.selectedCandidateIndex = 0;
     self.abcSelectMode = NO;
 
-    self.view.backgroundColor = [IMESkin shared].keyboardBg;
+    self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = YES;
     // iOS 26 高度协商：viewDidLoad 只挂一次 750 约束，之后布局过程不碰它，避免打断系统收回虚高
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
     self.heightConstraint.priority = (UILayoutPriority)750;
     self.heightConstraint.active = YES;
+
+    self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
+    [self.view addSubview:self.contentBg];
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -152,10 +156,13 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)installFallbackUI {
     for (UIView *v in self.view.subviews) [v removeFromSuperview];
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.view.backgroundColor = [UIColor clearColor];
     CGFloat W = self.view.bounds.size.width > 0 ? self.view.bounds.size.width : 320.0;
     CGFloat H = 260.0;
     if (self.heightConstraint) self.heightConstraint.constant = H;
+    self.contentBg.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.contentBg.frame = CGRectMake(0, 0, W, H);
+    [self.view addSubview:self.contentBg];
 
     UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, W - 24, 28)];
     lab.text = @"极跃输入法 · 安全模式";
@@ -208,7 +215,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)applySkin {
     IMESkin *sk = [IMESkin shared];
-    self.view.backgroundColor = sk.keyboardBg;
+    self.view.backgroundColor = [UIColor clearColor];
+    self.contentBg.backgroundColor = sk.keyboardBg;
     self.topScroll.backgroundColor = sk.barBg;
     self.candidateScroll.backgroundColor = sk.barBg;
     self.modeBar.backgroundColor = sk.specialKeyBg;
@@ -291,20 +299,22 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
+        // 键面高度锁死在目标值，系统容器给虚高时整体贴底，键面绝不跟着膨胀
+        CGFloat targetH = [self desiredKeyboardHeight];
         CGFloat H = self.view.bounds.size.height;
-        if (H < 100.0) H = [self desiredKeyboardHeight];
-        CGFloat oy = 0.0;
+        CGFloat oy = MAX(0.0, H - targetH);
         CGFloat y1 = self.topBarHeight;
         CGFloat y2 = y1 + self.candidateHeight;
         CGFloat y3 = y2 + 1.0;
         CGFloat y4 = y3 + self.modeBarHeight;
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
+        self.contentBg.frame = CGRectMake(0, oy, W, targetH);
         self.topScroll.frame = CGRectMake(self.sidePad, oy, innerW, self.topBarHeight);
         self.candidateScroll.frame = CGRectMake(self.sidePad, oy + y1, innerW, self.candidateHeight);
         [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, oy + y2, innerW, 1.0);
         self.modeBar.frame = CGRectMake(self.sidePad, oy + y3, innerW, self.modeBarHeight);
-        self.keysContainer.frame = CGRectMake(self.sidePad, oy + ky, innerW, MAX(40.0, H - ky - oy));
+        self.keysContainer.frame = CGRectMake(self.sidePad, oy + ky, innerW, MAX(40.0, targetH - ky));
         self.skinStrip.frame = CGRectMake(self.sidePad, oy + y4, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
 
