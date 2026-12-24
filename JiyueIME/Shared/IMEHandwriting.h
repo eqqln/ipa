@@ -5,6 +5,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// 本地离线手写识别：高频汉字字形模板 + 双向倒角距离匹配
 @interface IMEHandwritingRecognizer : NSObject
 + (instancetype)shared;
+/// 后台预建字形模板（键盘初始化时调用，写第一笔不卡）
+- (void)warmUp;
 - (NSArray<NSString *> *)recognizeBitmap:(NSArray<NSNumber *> *)bitmap grid:(NSInteger)grid limit:(NSInteger)limit;
 - (NSArray<NSNumber *> *)bitmapForStrokes:(NSArray<NSArray<NSValue *> *> *)strokes grid:(NSInteger)grid;
 @end

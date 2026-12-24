@@ -42,8 +42,8 @@ targets:
         CFBundleExecutable: JiyueIME
         CFBundlePackageType: APPL
         CFBundleIdentifier: com.jiyue.ime2026
-        CFBundleShortVersionString: "1.10.7"
-        CFBundleVersion: "47"
+        CFBundleShortVersionString: "1.10.8"
+        CFBundleVersion: "48"
         MinimumOSVersion: "13.0"
         UIDeviceFamily: [1, 2]
         UILaunchScreen: {}
@@ -90,8 +90,8 @@ targets:
         CFBundleExecutable: JiyueKeyboard
         CFBundlePackageType: XPC!
         CFBundleIdentifier: com.jiyue.ime2026.keyboard
-        CFBundleShortVersionString: "1.10.7"
-        CFBundleVersion: "47"
+        CFBundleShortVersionString: "1.10.8"
+        CFBundleVersion: "48"
         MinimumOSVersion: "13.0"
         NSExtension:
           NSExtensionAttributes:

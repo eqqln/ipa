@@ -253,6 +253,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     __weak typeof(self) weak = self;
     self.handwritingView = [[IMEHandwritingView alloc] initWithFrame:CGRectZero];
     self.handwritingView.onStrokesChanged = ^{ [weak handwritingChanged]; };
+    // 键盘一加载就在后台把 4200 个手写字形模板建好，切到手写写第一笔不用等
+    [[IMEHandwritingRecognizer shared] warmUp];
 
     // 顶栏 / 整句栏 / 候选栏三行都能上下滑调高度，双击顶栏复位
     for (UIView *bar in @[self.topScroll, self.sentenceScroll, self.candidateScroll]) {
@@ -640,6 +642,13 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         self.lastChineseMode = mode;
     }
     _mode = mode;
+    // 手写 / 语音画布更高：必须同步把高度约束改到 desiredKeyboardHeight，
+    // 否则键面仍按旧高度布局，手写底行的 识别/撤销/清除/删除 整排落在可视区外（看不见、点不到）
+    CGFloat wantH = [self desiredKeyboardHeight];
+    if (self.heightConstraint && fabs(self.heightConstraint.constant - wantH) > 0.5) {
+        self.heightConstraint.constant = wantH;
+        self.lastLayoutSize = CGSizeZero;
+    }
     self.shiftOn = NO;
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
@@ -652,6 +661,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     [self layoutAll];
     [self rebuildModeBar];
     [self rebuildKeys];
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
 }
 
 - (void)rebuildModeBar {

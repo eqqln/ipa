@@ -363,17 +363,24 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     }
     _bigramMap = [bmap copy];
 
-    NSMutableArray<NSString *> *chars = [NSMutableArray arrayWithCapacity:1000];
-    NSMutableSet<NSString *> *seenChar = [NSMutableSet set];
-    for (int i = 0; i < n && chars.count < 1200; i++) {
+    // 手写字形模板字集：按单字词频取前 3500 个最常用字。
+    // 旧写法只按词典原始顺序抓前 1200 个单字，字集被生僻字/词条顺序左右，常用字覆盖不全。
+    NSMutableDictionary<NSString *, NSNumber *> *handFreq = [NSMutableDictionary dictionaryWithCapacity:4096];
+    for (int i = 0; i < _builtinCount; i++) {
         if (self.builtin[i].syllables != 1) continue;
         NSString *w = [NSString stringWithUTF8String:self.builtin[i].word];
-        if (w.length == 1 && ![seenChar containsObject:w]) {
-            [seenChar addObject:w];
-            [chars addObject:w];
-        }
+        if (w.length != 1) continue;
+        NSNumber *old = handFreq[w];
+        if (!old || self.builtin[i].freq > old.intValue) handFreq[w] = @(self.builtin[i].freq);
     }
-    _handwritingChars = [chars copy];
+    NSArray<NSString *> *handSorted = [handFreq.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        int fa = handFreq[a].intValue, fb = handFreq[b].intValue;
+        if (fa > fb) return NSOrderedAscending;
+        if (fa < fb) return NSOrderedDescending;
+        return [a compare:b];
+    }];
+    NSInteger handCap = MIN((NSInteger)handSorted.count, 3500);
+    _handwritingChars = handCap > 0 ? [[handSorted subarrayWithRange:NSMakeRange(0, (NSUInteger)handCap)] copy] : @[];
 }
 
 - (NSArray<NSString *> *)handwritingCharSet {
