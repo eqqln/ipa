@@ -436,8 +436,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             self.topBarHeight = compact ? 34.0 : kTopBarHeight;
             self.candidateHeight = compact ? 42.0 : kCandidateHeight;
             self.modeBarHeight = compact ? 28.0 : kModeBarHeight;
-            self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
-            self.keySide = compact ? 2.0 : 3.0;
+            self.keyGap = compact ? 2.5 : (wide ? 6.0 : 4.5);
+            self.keySide = 2.0;
         }
         NSInteger hand = [IMEStore shared].handMode;
         CGFloat handInset = (hand == 1 || hand == 2) ? MIN(76.0, W * 0.22) : 0.0;
@@ -630,24 +630,34 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self layoutTopBar];
 }
 
-/* 九键内部用 T9 数字串匹配词库，但拼写区给用户看拼音字母：
-   有候选时显示首选词拼音（如 644 → nihao），无候选时显示按键字母组（如 mno ghi ghi） */
+/* 拼写区回显：严格保持输入顺序，绝不重排字母。
+   九键用首选词拼音或音节切分（6474 → ni qu），26 键直接回显用户输入并在音节边界加空格 */
 - (NSString *)composingDisplayText {
     if (self.composing.length == 0) return @"";
-    if (self.candidateSource == IMECandidateSourcePinyin && [IMEStore shared].syllableSelect) {
+    BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+    if (self.candidateSource != IMECandidateSourcePinyin) return self.composing;
+
+    if (!t9) {
+        // 26 键：原样回显，仅在合法音节边界插空格，保证 w o 不会变成 o w
         NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
-        if (segs.count > 0) {
-            BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
-            NSMutableArray *letters = [NSMutableArray arrayWithCapacity:segs.count];
+        if (segs.count > 1) {
+            NSMutableString *out = [NSMutableString string];
+            NSUInteger pos = 0;
             for (NSString *seg in segs) {
-                [letters addObject:[[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:t9]];
+                if (seg.length == 0) continue;
+                if (pos + seg.length > self.composing.length ||
+                    ![[self.composing substringWithRange:NSMakeRange(pos, seg.length)] isEqualToString:seg]) {
+                    return self.composing;
+                }
+                if (pos > 0) [out appendString:@" "];
+                [out appendString:seg];
+                pos += seg.length;
             }
-            return [letters componentsJoinedByString:@" "];
+            if (pos == self.composing.length && out.length) return out;
         }
-    }
-    if (self.mode != IMEKeyboardModeChinese9 || self.candidateSource != IMECandidateSourcePinyin) {
         return self.composing;
     }
+
     BOOL allDigits = YES;
     for (NSInteger i = 0; i < self.composing.length; i++) {
         unichar c = [self.composing characterAtIndex:i];
@@ -655,12 +665,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
     if (!allDigits) return self.composing;
 
+    // 九键首选：候选拼音的数字串与输入完全一致时，直接按音节加空格显示（6474 → ni qu）
     if (self.candidates.count > 0) {
         NSString *py = [[IMEEngine shared] pinyinForWord:self.candidates[0]];
         if (py.length) {
             NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
-            if (flat.length) return flat;
+            if ([flat isEqualToString:self.composing]) {
+                return [py stringByReplacingOccurrencesOfString:@"'" withString:@" "];
+            }
         }
+    }
+    NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+    if (segs.count > 0) {
+        NSMutableArray *letters = [NSMutableArray arrayWithCapacity:segs.count];
+        BOOL ok = YES;
+        for (NSString *seg in segs) {
+            NSString *p = [[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:YES];
+            if (p.length == 0 || [p isEqualToString:seg]) { ok = NO; break; }
+            [letters addObject:p];
+        }
+        if (ok && letters.count) return [letters componentsJoinedByString:@" "];
     }
     static const char *groups[10] = {"", "", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"};
     NSMutableArray *parts = [NSMutableArray arrayWithCapacity:self.composing.length];

@@ -240,7 +240,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
             if (![keys containsObject:seg]) continue;
             double w = (double)weights[seg].intValue;
-            double score = base + log(w + 1.0) + (L >= 2 ? 3.0 : 0.0) - (double)L * 0.05;
+            // 每段固定惩罚：优先用更少、更长的真实音节覆盖整串，避免 nihao 被切成 ni ha o
+            double score = base + log(w + 1.0) - 10.0;
             if (score > [best[pos + L] doubleValue]) {
                 best[pos + L] = @(score);
                 NSMutableArray *np = [parts[pos] mutableCopy];
@@ -265,7 +266,9 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (!k || strcmp(k, first.UTF8String) != 0) continue;
         NSString *w = [NSString stringWithUTF8String:it.word];
         if (w.length == 0) continue;
-        double score = log((double)it.freq + 1.0) + (w.length == 1 ? 8.0 : 0.0);
+        // 先给首音节的单个同音字（你 / 尼 / 泥…），再给双字词、最后长短语，不再混入冷僻字与整句
+        double tier = (w.length == 1) ? 300000000.0 : (w.length == 2 ? 200000000.0 : 100000000.0);
+        double score = tier + log((double)it.freq + 1.0) * 1000.0;
         [items addObject:@{@"w": w, @"s": @(score)}];
     }
     [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
