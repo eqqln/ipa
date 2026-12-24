@@ -630,6 +630,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self layoutTopBar];
 }
 
+static BOOL imePinyinMatchesT9(NSString *py, NSString *digits) {
+    static const int t9[26] = {2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,7,8,8,8,9,9,9,9};
+    NSMutableString *out = [NSMutableString stringWithCapacity:py.length];
+    for (NSInteger i = 0; i < py.length; i++) {
+        unichar c = [py characterAtIndex:i];
+        if (c >= 'a' && c <= 'z') [out appendFormat:@"%d", t9[c - 'a']];
+    }
+    return [out isEqualToString:digits];
+}
+
 /* 拼写区回显：严格保持输入顺序，绝不重排字母。
    九键用首选词拼音或音节切分（6474 → ni qu），26 键直接回显用户输入并在音节边界加空格 */
 - (NSString *)composingDisplayText {
@@ -668,11 +678,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     // 九键首选：候选拼音的数字串与输入完全一致时，直接按音节加空格显示（6474 → ni qu）
     if (self.candidates.count > 0) {
         NSString *py = [[IMEEngine shared] pinyinForWord:self.candidates[0]];
-        if (py.length) {
-            NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
-            if ([flat isEqualToString:self.composing]) {
-                return [py stringByReplacingOccurrencesOfString:@"'" withString:@" "];
-            }
+        if (py.length && imePinyinMatchesT9(py, self.composing)) {
+            return [py stringByReplacingOccurrencesOfString:@"'" withString:@" "];
         }
     }
     NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
@@ -796,15 +803,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.selectedCandidateIndex = 0;
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
         if ([IMEStore shared].syllableSelect && self.composing.length >= 2) {
-            // 逐音选字：先给首音节全部同音字/词，再附整词整句候选
-            NSArray<NSString *> *syl = [[IMEEngine shared] syllableCandidatesForInput:self.composing limit:10];
+            // 词组优先：先按整个输入给出词组/整句；没有合适词组时再退回首音节单字逐个选
             NSArray<NSString *> *whole = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
+            NSArray<NSString *> *syl = [[IMEEngine shared] syllableCandidatesForInput:self.composing limit:16];
             NSMutableArray<NSString *> *merged = [NSMutableArray arrayWithCapacity:32];
             NSMutableSet<NSString *> *seen = [NSMutableSet set];
-            for (NSString *w in syl) {
-                if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
-            }
             for (NSString *w in whole) {
+                if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
+                if (merged.count >= 24) break;
+            }
+            for (NSString *w in syl) {
                 if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
                 if (merged.count >= 32) break;
             }

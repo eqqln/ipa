@@ -33,6 +33,8 @@ typedef struct {
 @property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysT9;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightFull;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightT9;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *syllableCharsFull;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *syllableCharsT9;
 @property (nonatomic, strong) NSArray<NSString *> *handwritingChars;
 @end
 
@@ -125,6 +127,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     _syllableKeysT9 = [NSMutableSet setWithCapacity:512];
     _syllableWeightFull = [NSMutableDictionary dictionaryWithCapacity:512];
     _syllableWeightT9 = [NSMutableDictionary dictionaryWithCapacity:512];
+    _syllableCharsFull = [NSMutableDictionary dictionaryWithCapacity:512];
+    _syllableCharsT9 = [NSMutableDictionary dictionaryWithCapacity:512];
 
     for (int i = 0; i < _builtinCount; i++) {
         const char *py = (i < n) ? kIMELexicon[i].pinyin : kIMEPhrases[i - n].pinyin;
@@ -180,12 +184,41 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             if (!oldF || freq > oldF.intValue) _syllableWeightFull[fk] = @(freq);
             NSNumber *oldT = _syllableWeightT9[tk];
             if (!oldT || freq > oldT.intValue) _syllableWeightT9[tk] = @(freq);
+            if (syl == 1 && word[0] != '\0') {
+                NSString *ch = [NSString stringWithUTF8String:word];
+                if (ch.length == 1) {
+                    NSDictionary *entry = @{@"w": ch, @"f": @(freq)};
+                    NSMutableArray<NSDictionary *> *af = _syllableCharsFull[fk];
+                    if (!af) { af = [NSMutableArray array]; _syllableCharsFull[fk] = af; }
+                    NSMutableArray<NSDictionary *> *at = _syllableCharsT9[tk];
+                    if (!at) { at = [NSMutableArray array]; _syllableCharsT9[tk] = at; }
+                    [af addObject:entry];
+                    [at addObject:entry];
+                }
+            }
         }
         NSString *wStr = [NSString stringWithUTF8String:word];
         NSString *pyStr = [NSString stringWithUTF8String:py];
         if (wStr && pyStr && _wordPinyin[wStr] == nil) {
             _wordPinyin[wStr] = pyStr;
         }
+    }
+    // 每个音节按词频排序并保留前 40 个单字，供任意词组实时组合
+    NSComparator byCharFreq = ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double fa = [a[@"f"] doubleValue], fb = [b[@"f"] doubleValue];
+        if (fa > fb) return NSOrderedAscending;
+        if (fa < fb) return NSOrderedDescending;
+        return NSOrderedSame;
+    };
+    for (NSString *k in _syllableCharsFull) {
+        NSMutableArray *arr = _syllableCharsFull[k];
+        [arr sortUsingComparator:byCharFreq];
+        if (arr.count > 40) [arr removeObjectsInRange:NSMakeRange(40, arr.count - 40)];
+    }
+    for (NSString *k in _syllableCharsT9) {
+        NSMutableArray *arr = _syllableCharsT9[k];
+        [arr sortUsingComparator:byCharFreq];
+        if (arr.count > 40) [arr removeObjectsInRange:NSMakeRange(40, arr.count - 40)];
     }
 
     int b = kIMEBigramCount;
@@ -237,6 +270,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         double base = [best[pos] doubleValue];
         if (base < -1e17) continue;
         for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
+            if (t9Mode && L < 2) continue; // 九键单个数字不是完整音节
             NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
             if (![keys containsObject:seg]) continue;
             double w = (double)weights[seg].intValue;
@@ -284,6 +318,52 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         if (!w || [seen containsObject:w]) continue;
         [seen addObject:w];
         [out addObject:w];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
+// 按音节实时组合高频双字/三字词组，覆盖词库里缺失的任意常用搭配（如 6474 → 你去）
+- (NSArray<NSDictionary *> *)generatedPhrasesForInput:(NSString *)input limit:(NSInteger)limit {
+    NSArray<NSString *> *segs = [self syllablesForInput:input];
+    if (segs.count < 2 || segs.count > 3) return @[];
+    BOOL t9Mode = ([input characterAtIndex:0] >= '0' && [input characterAtIndex:0] <= '9');
+    NSDictionary<NSString *, NSMutableArray<NSDictionary *> *> *idx = t9Mode ? self.syllableCharsT9 : self.syllableCharsFull;
+    NSInteger perSyl = (segs.count == 2) ? 18 : 8;
+    NSMutableArray<NSArray<NSDictionary *> *> *choices = [NSMutableArray arrayWithCapacity:segs.count];
+    for (NSString *seg in segs) {
+        NSArray *arr = idx[seg];
+        if (arr.count == 0) return @[];
+        [choices addObject:[arr subarrayWithRange:NSMakeRange(0, MIN(perSyl, (NSInteger)arr.count))]];
+    }
+    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
+    __block void (^walk)(NSInteger, NSMutableString *, double);
+    walk = ^(NSInteger k, NSMutableString *cur, double score) {
+        if (k == (NSInteger)choices.count) {
+            [all addObject:@{@"w": [cur copy], @"s": @(score)}];
+            return;
+        }
+        for (NSDictionary *it in choices[k]) {
+            NSUInteger oldLen = cur.length;
+            [cur appendString:it[@"w"]];
+            walk(k + 1, cur, score + log([it[@"f"] doubleValue] + 1.0));
+            [cur deleteCharactersInRange:NSMakeRange(oldLen, cur.length - oldLen)];
+        }
+    };
+    walk(0, [NSMutableString string], 0.0);
+    [all sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in all) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:it];
         if ((NSInteger)out.count >= limit) break;
     }
     return out;
@@ -454,6 +534,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             score = 100000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
         [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+    }
+
+    // 2.5) 词组优先：按音节实时组合高频双字/三字词组，补上词库里缺的常用搭配
+    NSArray<NSDictionary *> *gen = [self generatedPhrasesForInput:input limit:24];
+    for (NSDictionary *it in gen) {
+        double combined = [it[@"s"] doubleValue];
+        double tier = (combined > 20.0) ? 1420000000.0 : 1280000000.0;
+        [items addObject:@{@"w": it[@"w"], @"s": @(tier + combined * 10000.0), @"exact": @1}];
     }
 
     // 3) 整句 / 多词连续输入：把整串输入按词条分词拼接，支持任意长度（九键数字串与 26 键字母串通用）
