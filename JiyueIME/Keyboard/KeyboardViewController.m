@@ -71,6 +71,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL candidatesExpanded;
 @property (nonatomic, strong) UIView *expandPanel;
 @property (nonatomic, strong) NSMutableArray<NSString *> *editingPhrases;
+@property (nonatomic, strong) UIView *phraseEditorBar;
+@property (nonatomic, assign) BOOL phraseEditMode;
+@property (nonatomic, assign) NSInteger editingPhraseIndex;
 @property (nonatomic, assign) CGFloat panStartHeight;
 @property (nonatomic, assign) BOOL panActive;
 @property (nonatomic, strong) NSTimer *deleteRepeatTimer;
@@ -246,9 +249,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)fallbackKey:(UIButton *)sender {
     switch (sender.tag) {
-        case 9001: [self.textDocumentProxy insertText:@" "]; break;
-        case 9002: [self.textDocumentProxy deleteBackward]; break;
-        case 9003: [self.textDocumentProxy insertText:@"\n"]; break;
+        case 9001:
+            if (self.phraseEditMode) [self appendPhraseEditText:@" "];
+            else [self.textDocumentProxy insertText:@" "];
+            break;
+        case 9002:
+            if (self.phraseEditMode) [self doBackspace];
+            else [self.textDocumentProxy deleteBackward];
+            break;
+        case 9003:
+            if (self.phraseEditMode) [self finishPhraseEdit];
+            else [self.textDocumentProxy insertText:@"\n"];
+            break;
         default: break;
     }
 }
@@ -729,6 +741,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)tapPrediction:(UIButton *)sender {
     NSString *w = objc_getAssociatedObject(sender, "ime_word");
     if (w.length == 0) return;
+    if (self.phraseEditMode) {
+        [self appendPhraseEditText:w];
+        return;
+    }
     NSString *ctx = [self currentContext];
     [self.textDocumentProxy insertText:w];
     if (ctx.length) [[IMEEngine shared] learnPrediction:w after:ctx];
@@ -772,6 +788,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
     [self layoutCandidateBar];
     [self layoutTopBar];
+    if (self.phraseEditorBar) [self showPhraseEditor];
 }
 
 - (void)layoutCandidateBar {
@@ -900,6 +917,21 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.expandPanel = nil;
     }
     self.candidatesExpanded = NO;
+    if (self.phraseEditorBar) {
+        [self.phraseEditorBar removeFromSuperview];
+        self.phraseEditorBar = nil;
+    }
+}
+
+- (void)hidePhraseEditor {
+    if (self.phraseEditorBar) {
+        [self.phraseEditorBar removeFromSuperview];
+        self.phraseEditorBar = nil;
+    }
+    self.phraseEditMode = NO;
+    self.editingPhraseIndex = -1;
+    self.editingPhrases = nil;
+    [self clearComposing];
 }
 
 - (void)showExpandedCandidates {
@@ -983,6 +1015,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (UIView *)phrasePanelShell {
+    [self hidePhraseEditor];
     [self hideExpandedCandidates];
     self.candidatesExpanded = YES;
     IMESkin *sk = [IMESkin shared];
@@ -1014,7 +1047,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     edit.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
     edit.backgroundColor = sk.accent;
     edit.layer.cornerRadius = 6;
-    [edit addTarget:self action:@selector(showPhraseEditor) forControlEvents:UIControlEventTouchUpInside];
+    [edit addTarget:self action:@selector(enterPhraseEditor) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:edit];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 160, 28)];
@@ -1099,131 +1132,252 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (w.length) [self commitText:w];
 }
 
-#pragma mark - 自定义常用语句编辑（新增 / 修改 / 删除 / 保存）
+#pragma mark - 自定义常用语句编辑（直接用本键盘打字录入，不依赖系统键盘）
+
+- (void)enterPhraseEditor {
+    self.editingPhrases = nil;
+    self.phraseEditMode = NO;
+    self.editingPhraseIndex = -1;
+    [self clearComposing];
+    [self showPhraseEditor];
+}
 
 - (void)showPhraseEditor {
-    UIView *panel = [self phrasePanelShell];
+    NSMutableArray *keep = self.editingPhrases;
+    if (self.expandPanel) {
+        [self.expandPanel removeFromSuperview];
+        self.expandPanel = nil;
+    }
+    self.candidatesExpanded = NO;
+    if (self.phraseEditorBar) {
+        [self.phraseEditorBar removeFromSuperview];
+        self.phraseEditorBar = nil;
+    }
+    if (!keep) {
+        keep = [[[IMEStore shared] allCustomPhrases] mutableCopy] ?: [NSMutableArray array];
+    }
+    self.editingPhrases = keep;
+    if (self.editingPhraseIndex >= (NSInteger)keep.count) {
+        self.editingPhraseIndex = keep.count - 1;
+    }
+    if (!self.phraseEditMode) self.editingPhraseIndex = -1;
+
     IMESkin *sk = [IMESkin shared];
-    CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+    CGFloat W = CGRectGetWidth(self.view.bounds);
+    CGFloat H = CGRectGetHeight(self.view.bounds);
+    CGFloat targetH = [self desiredKeyboardHeight];
+    CGFloat oy = MAX(0.0, H - targetH);
+    CGFloat ky = self.topBarHeight + self.candidateHeight + 1.0 + self.modeBarHeight;
+    CGFloat barH = MIN(MAX(96.0, ky), MAX(96.0, H - oy));
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, oy, W, barH)];
+    bar.backgroundColor = sk.keyboardBg;
+    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:bar];
+    self.phraseEditorBar = bar;
 
-    self.editingPhrases = [[[IMEStore shared] allCustomPhrases] mutableCopy];
-    if (!self.editingPhrases) self.editingPhrases = [NSMutableArray array];
-
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(W - 72, 4, 64, 28);
-    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
-    [close setTitleColor:sk.accent forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
-    [close addTarget:self action:@selector(hideExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
-    [panel addSubview:close];
-
+    // 第一行：标题 + 保存 / ＋新增 / 收起
+    CGFloat bw = 54, bh = 24, gap = 4;
     UIButton *save = [UIButton buttonWithType:UIButtonTypeSystem];
-    save.frame = CGRectMake(W - 142, 4, 64, 28);
+    save.frame = CGRectMake(W - 3 * (bw + gap) - 4, 2, bw, bh);
     [save setTitle:@"保存" forState:UIControlStateNormal];
     [save setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    save.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    save.titleLabel.font = [UIFont boldSystemFontOfSize:12];
     save.backgroundColor = sk.accent;
-    save.layer.cornerRadius = 6;
+    save.layer.cornerRadius = 5;
     [save addTarget:self action:@selector(saveCustomPhrases) forControlEvents:UIControlEventTouchUpInside];
-    [panel addSubview:save];
-
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 160, 28)];
-    title.text = @"编辑我的常用语句（改完点「保存」）";
-    title.font = [UIFont boldSystemFontOfSize:11];
-    title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
-    [panel addSubview:title];
-
-    UIScrollView *list = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 38, W - 16, H - 44)];
-    list.backgroundColor = [UIColor clearColor];
-    [panel addSubview:list];
-
-    CGFloat rowW = list.bounds.size.width;
-    CGFloat y = 6;
-    for (NSInteger i = 0; i < (NSInteger)self.editingPhrases.count; i++) {
-        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, y, rowW - 56, 38)];
-        tf.text = self.editingPhrases[i];
-        tf.placeholder = @"输入常用整句或短语";
-        tf.borderStyle = UITextBorderStyleRoundedRect;
-        tf.backgroundColor = [UIColor whiteColor];
-        tf.textColor = sk.textColor;
-        tf.font = [UIFont systemFontOfSize:14];
-        tf.returnKeyType = UIReturnKeyDone;
-        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
-        tf.delegate = self;
-        tf.tag = 6000 + i;
-        [list addSubview:tf];
-
-        UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
-        del.frame = CGRectMake(rowW - 50, y, 48, 38);
-        [del setTitle:@"删除" forState:UIControlStateNormal];
-        [del setTitleColor:[UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
-        del.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        del.backgroundColor = [UIColor whiteColor];
-        del.layer.cornerRadius = 6;
-        del.tag = 7000 + i;
-        [del addTarget:self action:@selector(deleteCustomPhrase:) forControlEvents:UIControlEventTouchUpInside];
-        [list addSubview:del];
-        y += 44;
-    }
+    [bar addSubview:save];
 
     UIButton *add = [UIButton buttonWithType:UIButtonTypeSystem];
-    add.frame = CGRectMake(0, y + 4, rowW, 40);
-    [add setTitle:@"＋ 新增一条常用语句" forState:UIControlStateNormal];
+    add.frame = CGRectMake(W - 2 * (bw + gap) - 4, 2, bw, bh);
+    [add setTitle:@"＋ 新增" forState:UIControlStateNormal];
     [add setTitleColor:sk.accent forState:UIControlStateNormal];
-    add.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    add.titleLabel.font = [UIFont boldSystemFontOfSize:12];
     add.backgroundColor = [UIColor whiteColor];
-    add.layer.cornerRadius = 6;
+    add.layer.cornerRadius = 5;
     add.layer.borderWidth = 1;
     add.layer.borderColor = [sk.accent CGColor];
     [add addTarget:self action:@selector(addCustomPhraseRow) forControlEvents:UIControlEventTouchUpInside];
-    [list addSubview:add];
-    y += 54;
+    [bar addSubview:add];
 
-    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(0, y, rowW, 36)];
-    hint.text = @"自定义语句会置顶显示在「常用」里，点一下直接上屏；不填的行保存时自动跳过。";
-    hint.font = [UIFont systemFontOfSize:11];
-    hint.numberOfLines = 0;
-    hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
-    [list addSubview:hint];
-    list.contentSize = CGSizeMake(rowW, y + 44);
-}
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(W - (bw + gap) - 4, 2, bw, bh);
+    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
+    [close setTitleColor:sk.accent forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+    [close addTarget:self action:@selector(hidePhraseEditor) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:close];
 
-- (void)textFieldDidEndEditing:(UITextField *)textField {
-    NSInteger idx = textField.tag - 6000;
-    if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
-        self.editingPhrases[idx] = textField.text ?: @"";
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(10, 2, MAX(40, save.frame.origin.x - 16), bh)];
+    title.text = @"编辑常用语句 · 点「＋新增」后用下方键盘打字";
+    title.font = [UIFont boldSystemFontOfSize:10.5];
+    title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
+    title.adjustsFontSizeToFitWidth = YES;
+    [bar addSubview:title];
+
+    // 第二行：已存语句横向 chips，点选进入编辑，点 × 删除
+    UIScrollView *chips = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 28, W - 12, 22)];
+    chips.showsHorizontalScrollIndicator = NO;
+    [bar addSubview:chips];
+    CGFloat cx = 0;
+    if (keep.count == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(4, 1, chips.bounds.size.width - 8, 20)];
+        empty.text = @"还没有自定义语句，点「＋新增」后用下方键盘直接打字录入";
+        empty.font = [UIFont systemFontOfSize:10.5];
+        empty.textColor = [UIColor colorWithRed:0.55 green:0.58 blue:0.63 alpha:1.0];
+        [chips addSubview:empty];
+    } else {
+        for (NSInteger i = 0; i < (NSInteger)keep.count; i++) {
+            NSString *s = keep[i];
+            CGFloat cw = MIN(150.0, MAX(56.0, s.length * 14.0 + 32.0));
+            UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+            chip.frame = CGRectMake(cx, 1, cw, 20);
+            [chip setTitle:[NSString stringWithFormat:@"%ld.%@", (long)(i + 1), s]
+                  forState:UIControlStateNormal];
+            chip.titleLabel.font = [UIFont systemFontOfSize:11];
+            chip.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+            chip.titleLabel.adjustsFontSizeToFitWidth = YES;
+            chip.titleLabel.minimumScaleFactor = 0.7;
+            BOOL active = (self.phraseEditMode && self.editingPhraseIndex == i);
+            [chip setTitleColor:active ? [UIColor whiteColor] : sk.textColor forState:UIControlStateNormal];
+            chip.backgroundColor = active ? sk.accent : [UIColor whiteColor];
+            chip.layer.cornerRadius = 4;
+            chip.layer.borderWidth = 1;
+            chip.layer.borderColor = [(active ? sk.accent : sk.separator) CGColor];
+            chip.tag = 8000 + i;
+            [chip addTarget:self action:@selector(selectCustomPhraseRow:) forControlEvents:UIControlEventTouchUpInside];
+            [chips addSubview:chip];
+
+            UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
+            del.frame = CGRectMake(cx + cw - 18, 1, 18, 20);
+            [del setTitle:@"×" forState:UIControlStateNormal];
+            [del setTitleColor:[UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
+            del.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+            del.backgroundColor = [UIColor clearColor];
+            del.tag = 8100 + i;
+            [del addTarget:self action:@selector(deleteCustomPhrase:) forControlEvents:UIControlEventTouchUpInside];
+            [chips addSubview:del];
+            cx += cw + 4;
+        }
+        chips.contentSize = CGSizeMake(cx, 22);
     }
+
+    // 第三行：当前编辑行预览 + 完成按钮
+    UILabel *preview = [[UILabel alloc] initWithFrame:CGRectMake(8, 52, W - 68, 18)];
+    preview.font = [UIFont systemFontOfSize:11.5];
+    preview.textColor = sk.textColor;
+    preview.adjustsFontSizeToFitWidth = YES;
+    preview.minimumScaleFactor = 0.7;
+    if (self.phraseEditMode && self.editingPhraseIndex >= 0 &&
+        self.editingPhraseIndex < (NSInteger)keep.count) {
+        NSString *cur = keep[self.editingPhraseIndex];
+        NSString *py = self.composing.length ? [NSString stringWithFormat:@"  ｜拼写 %@", [self composingDisplayText]] : @"";
+        preview.text = [NSString stringWithFormat:@"正在写第 %ld 条：%@%@",
+                        (long)(self.editingPhraseIndex + 1), cur.length ? cur : @"（用下方键盘打字选词）", py];
+    } else {
+        preview.text = @"点「＋ 新增」或点上方某条，再用下方键盘打字选词";
+    }
+    [bar addSubview:preview];
+
+    UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
+    done.frame = CGRectMake(W - 58, 51, 52, 20);
+    [done setTitle:@"完成" forState:UIControlStateNormal];
+    [done setTitleColor:sk.accent forState:UIControlStateNormal];
+    done.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+    done.backgroundColor = [UIColor whiteColor];
+    done.layer.cornerRadius = 4;
+    done.layer.borderWidth = 1;
+    done.layer.borderColor = [sk.accent CGColor];
+    [done addTarget:self action:@selector(finishPhraseEdit) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:done];
+
+    // 第四行：候选词横滚条，点词直接写入当前编辑行
+    UIScrollView *cand = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 73, W - 12, 22)];
+    cand.showsHorizontalScrollIndicator = NO;
+    [bar addSubview:cand];
+    CGFloat x = 0;
+    NSInteger limit = MIN((NSInteger)self.candidates.count, 16);
+    for (NSInteger i = 0; i < limit; i++) {
+        NSString *w = self.candidates[i];
+        CGFloat ww = MIN(130.0, MAX(48.0, w.length * 16.0 + 16.0));
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(x, 0, ww, 22);
+        [b setTitle:w forState:UIControlStateNormal];
+        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:12];
+        b.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b.titleLabel.minimumScaleFactor = 0.7;
+        b.backgroundColor = [UIColor whiteColor];
+        b.layer.cornerRadius = 4;
+        b.layer.borderWidth = 1;
+        b.layer.borderColor = [sk.separator CGColor];
+        [b addTarget:self action:@selector(tapEditorCandidate:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(b, "ime_idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cand addSubview:b];
+        x += ww + 4;
+    }
+    cand.contentSize = CGSizeMake(MAX(x, cand.bounds.size.width), 22);
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    return YES;
+- (void)selectCustomPhraseRow:(UIButton *)sender {
+    NSInteger idx = sender.tag - 8000;
+    if (idx < 0 || idx >= (NSInteger)self.editingPhrases.count) return;
+    self.editingPhraseIndex = idx;
+    self.phraseEditMode = YES;
+    [self clearComposing];
+    [self showPhraseEditor];
+}
+
+- (void)tapEditorCandidate:(UIButton *)sender {
+    NSInteger idx = [objc_getAssociatedObject(sender, "ime_idx") integerValue];
+    [self tapCandidateAtIndex:idx];
+}
+
+- (void)finishPhraseEdit {
+    self.phraseEditMode = NO;
+    self.editingPhraseIndex = -1;
+    [self clearComposing];
+    [self showPhraseEditor];
+}
+
+- (void)appendPhraseEditText:(NSString *)text {
+    if (text.length == 0 || !self.editingPhrases) return;
+    NSInteger idx = self.phraseEditMode ? self.editingPhraseIndex : -1;
+    if (idx < 0 || idx >= (NSInteger)self.editingPhrases.count) {
+        [self.editingPhrases addObject:text];
+        self.editingPhraseIndex = self.editingPhrases.count - 1;
+        self.phraseEditMode = YES;
+    } else {
+        self.editingPhrases[idx] = [self.editingPhrases[idx] stringByAppendingString:text];
+    }
+    [self showPhraseEditor];
 }
 
 - (void)addCustomPhraseRow {
-    [self.view endEditing:YES];
+    if (!self.editingPhrases) self.editingPhrases = [NSMutableArray array];
     [self.editingPhrases addObject:@""];
+    self.editingPhraseIndex = self.editingPhrases.count - 1;
+    self.phraseEditMode = YES;
+    [self clearComposing];
     [self showPhraseEditor];
-    UIView *panel = self.expandPanel;
-    UIScrollView *list = panel.subviews.lastObject;
-    if ([list isKindOfClass:[UIScrollView class]]) {
-        UITextField *last = (UITextField *)[list viewWithTag:6000 + self.editingPhrases.count - 1];
-        [last becomeFirstResponder];
-        [list scrollRectToVisible:CGRectMake(0, MAX(0, last.frame.origin.y - 40), list.bounds.size.width, 100) animated:YES];
-    }
 }
 
 - (void)deleteCustomPhrase:(UIButton *)sender {
-    [self.view endEditing:YES];
-    NSInteger idx = sender.tag - 7000;
-    if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
-        [self.editingPhrases removeObjectAtIndex:idx];
-        [self showPhraseEditor];
+    NSInteger idx = sender.tag - 8100;
+    if (idx < 0 || idx >= (NSInteger)self.editingPhrases.count) return;
+    [self.editingPhrases removeObjectAtIndex:idx];
+    if (self.phraseEditMode) {
+        if (self.editingPhrases.count == 0) {
+            self.phraseEditMode = NO;
+            self.editingPhraseIndex = -1;
+        } else {
+            self.editingPhraseIndex = MIN(self.editingPhraseIndex, (NSInteger)self.editingPhrases.count - 1);
+        }
     }
+    [self clearComposing];
+    [self showPhraseEditor];
 }
 
 - (void)saveCustomPhrases {
-    [self.view endEditing:YES];
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSString *raw in self.editingPhrases) {
@@ -1233,6 +1387,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [out addObject:s];
     }
     [[IMEStore shared] setCustomPhrases:out];
+    self.editingPhrases = nil;
+    self.phraseEditMode = NO;
+    self.editingPhraseIndex = -1;
+    [self clearComposing];
     [self showPhrasePanel];
 }
 
@@ -1252,7 +1410,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)tapPunctuation:(UIButton *)sender {
     NSString *p = objc_getAssociatedObject(sender, "ime_word");
-    if (p.length) [self.textDocumentProxy insertText:p];
+    if (!p.length) return;
+    if (self.phraseEditMode) [self appendPhraseEditText:p];
+    else [self.textDocumentProxy insertText:p];
 }
 
 - (void)handleCandidateSwipe:(UISwipeGestureRecognizer *)g {
@@ -1338,6 +1498,17 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 }
 
 - (void)commitCandidate:(NSString *)word {
+    if (self.phraseEditMode && self.editingPhrases) {
+        NSInteger idx = self.editingPhraseIndex;
+        self.composing = @"";
+        self.candidateSource = IMECandidateSourceNone;
+        self.abcSelectMode = NO;
+        if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
+            [self appendPhraseEditText:word];
+        }
+        [self reloadCandidates];
+        return;
+    }
     [self hideExpandedCandidates];
     // 词组分段上屏：整句没有完整命中时，点「你好」只上屏这一词组，
     // 消耗对应按键，余下按键继续拼「吃饭了吗」，不会直接掉回单字
@@ -1400,6 +1571,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)commitText:(NSString *)text {
     if (text.length == 0) return;
+    if (self.phraseEditMode) {
+        [self appendPhraseEditText:text];
+        return;
+    }
     [self.textDocumentProxy insertText:text];
     unichar c = [text characterAtIndex:0];
     if ((c >= 0x4E00 && c <= 0x9FFF)) {
@@ -1781,6 +1956,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         }
         if ((self.composing.length > 0 || self.candidateSource == IMECandidateSourceHandwriting) && self.candidates.count) {
             [self tapCandidateAtIndex:self.selectedCandidateIndex];
+        } else if (self.phraseEditMode) {
+            [self appendPhraseEditText:@" "];
         } else {
             [self.textDocumentProxy insertText:@" "];
             self.composing = @"";
@@ -1794,6 +1971,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     if (tag == 2005) {
         if ((self.composing.length > 0 || self.candidateSource == IMECandidateSourceHandwriting) && self.candidates.count) {
             [self tapCandidateAtIndex:self.selectedCandidateIndex];
+        } else if (self.phraseEditMode) {
+            [self finishPhraseEdit];
         } else {
             [self.textDocumentProxy insertText:@"\n"];
             self.composing = @"";
@@ -1811,7 +1990,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
             if (self.candidates.count) [self tapCandidateAtIndex:0];
             else [self clearComposing];
         }
-        [self.textDocumentProxy insertText:p];
+        if (self.phraseEditMode) [self appendPhraseEditText:p];
+        else [self.textDocumentProxy insertText:p];
         [self resetRecentSentence];
         [self reloadPredictions];
         return;
@@ -1868,7 +2048,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     }
 
     if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
-        [self.textDocumentProxy insertText:t];
+        if (self.phraseEditMode) [self appendPhraseEditText:t];
+        else [self.textDocumentProxy insertText:t];
         [self resetRecentSentence];
         [self reloadPredictions];
         return;
@@ -1879,7 +2060,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         [self typeLetter:t.lowercaseString];
         return;
     }
-    [self.textDocumentProxy insertText:t];
+    if (self.phraseEditMode) [self appendPhraseEditText:t];
+    else [self.textDocumentProxy insertText:t];
     [self reloadPredictions];
 }
 
@@ -1892,7 +2074,9 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 
 - (void)typeLetter:(NSString *)ch {
     if (self.mode == IMEKeyboardModeEnglish26 || self.shiftOn) {
-        [self.textDocumentProxy insertText:self.shiftOn ? ch.uppercaseString : ch];
+        NSString *out = self.shiftOn ? ch.uppercaseString : ch;
+        if (self.phraseEditMode) [self appendPhraseEditText:out];
+        else [self.textDocumentProxy insertText:out];
         if (self.shiftOn) { self.shiftOn = NO; [self rebuildKeys]; }
         [self reloadPredictions];
         return;
@@ -1909,6 +2093,14 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
         [self reloadCandidates];
         [self reloadPredictions];
+    } else if (self.phraseEditMode && self.editingPhrases &&
+               self.editingPhraseIndex >= 0 && self.editingPhraseIndex < (NSInteger)self.editingPhrases.count) {
+        NSString *cur = self.editingPhrases[self.editingPhraseIndex];
+        if (cur.length) {
+            NSRange last = [cur rangeOfComposedCharacterSequenceAtIndex:cur.length - 1];
+            self.editingPhrases[self.editingPhraseIndex] = [cur substringToIndex:last.location];
+        }
+        [self showPhraseEditor];
     } else {
         [self.textDocumentProxy deleteBackward];
         [self resetRecentSentence];
@@ -1987,19 +2179,14 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 }
 
 - (void)clearAllInputText {
-    // 一键清空：先清掉未上屏拼音，再把光标前的已上屏文字整段删净
+    // 一键清空：只清输入法面板里还没上屏的拼音，绝不删除宿主输入框已经打好的文字
     [self clearComposing];
     self.abcSelectMode = NO;
-    id<UITextDocumentProxy> proxy = self.textDocumentProxy;
-    NSString *before = proxy.documentContextBeforeInput;
-    NSUInteger chars = 0;
-    NSRange r = NSMakeRange(0, 0);
-    while (r.location < before.length) {
-        r = [before rangeOfComposedCharacterSequenceAtIndex:r.location];
-        chars++;
-        r.location = NSMaxRange(r);
+    if (self.phraseEditMode && self.editingPhrases &&
+        self.editingPhraseIndex >= 0 && self.editingPhraseIndex < (NSInteger)self.editingPhrases.count) {
+        self.editingPhrases[self.editingPhraseIndex] = @"";
+        [self showPhraseEditor];
     }
-    for (NSUInteger i = 0; i < chars; i++) [proxy deleteBackward];
     [self resetRecentSentence];
     [self reloadCandidates];
     [self reloadPredictions];
