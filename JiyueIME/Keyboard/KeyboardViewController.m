@@ -63,6 +63,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL abcSelectMode;
 @property (nonatomic, assign) IMEKeyboardMode lastChineseMode;
 @property (nonatomic, assign) BOOL layingOut;
+@property (nonatomic, assign) BOOL viewWillAppearCalled;
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @end
 
@@ -109,11 +110,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.view.clipsToBounds = YES;
     self.view.layer.cornerRadius = 18.0;
     self.view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    // iOS 26 高度协商：999 优先级只挂一次，之后布局期不再触碰，
-    // 系统动画结束后根容器收回到目标高度，顶部不再残留大块灰色系统背板
+    // 苹果 DTS 官方写法（thread/808167）：viewDidLoad 只创建、不激活；
+    // 等 viewWillAppear 之后在 updateViewConstraints 里激活一次，
+    // 避免 iOS 26 每次切换界面把 +228pt 虚高累加导致灰带翻倍
     self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
     self.heightConstraint.priority = (UILayoutPriority)999;
-    self.heightConstraint.active = YES;
+    self.heightConstraint.active = NO;
 
     self.contentBg = [[UIView alloc] initWithFrame:CGRectZero];
     self.contentBg.layer.cornerRadius = 18.0;
@@ -214,7 +216,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.heightConstraint) self.heightConstraint.constant = [self desiredKeyboardHeight];
+        if (self.heightConstraint && self.heightConstraint.active) {
+            self.heightConstraint.constant = [self desiredKeyboardHeight];
+        }
         [self layoutAll];
     });
 }
@@ -241,7 +245,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：viewDidLoad 一次挂 999 约束，顶部 12pt 灰过渡 + 上圆角
+#pragma mark - 键盘高度：viewWillAppear 后激活 999 约束一次，零灰条 + 上圆角
 
 /* 系统键盘背板（self.view.superview）默认直角，给宿主容器上左/上右做圆角，
    让灰蒙蒙的键盘外框从左右直角变成 iOS 26 风格的圆角 */
@@ -282,7 +286,18 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.viewWillAppearCalled = YES;
+    [self.view setNeedsUpdateConstraints];
     [self.view setNeedsLayout];
+}
+
+- (void)updateViewConstraints {
+    [super updateViewConstraints];
+    // viewWillAppear 之后才激活高度约束，且只激活一次，永不重写 constant
+    if (self.viewWillAppearCalled && self.heightConstraint && !self.heightConstraint.active) {
+        self.heightConstraint.constant = [self desiredKeyboardHeight];
+        self.heightConstraint.active = YES;
+    }
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -331,12 +346,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
         [self roundHostContainerCorners];
 
-        // 键面高度锁死在目标值，顶部只留 12pt 系统灰过渡条（画对号那一厘米高），
+        // 键面高度锁死在目标值，不要任何灰色过渡条，
         // 系统容器给虚高时整体贴底，键面绝不跟着膨胀
         CGFloat targetH = [self desiredKeyboardHeight];
         CGFloat H = self.view.bounds.size.height;
         CGFloat oy = MAX(0.0, H - targetH);
-        CGFloat topGray = 12.0;
+        CGFloat topGray = 0.0;
         CGFloat bodyH = MAX(120.0, targetH - topGray);
         CGFloat bodyY = oy + topGray;
         CGFloat y1 = self.topBarHeight;
