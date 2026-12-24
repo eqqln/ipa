@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) void (^ _Nullable onStrokesChanged)(void);
 - (void)clearAll;
 - (void)deleteLastChar;
+/// 撤销最后一笔（写错一笔只回退这一笔，不整字删掉）
+- (void)deleteLastStroke;
 - (NSArray<NSArray<NSArray<NSValue *> *> *> *)characterStrokes;
 - (NSArray<NSString *> *)recognizeCandidatesWithLimit:(NSInteger)limit;
 @end

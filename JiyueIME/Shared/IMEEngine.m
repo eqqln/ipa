@@ -86,6 +86,8 @@ static const int kIMEDisplaySyllableCount = sizeof(kIMEDisplaySyllables) / sizeo
 @property (nonatomic, assign) int builtinCount;
 @property (nonatomic, assign) IMEBigramItem *bigrams;
 @property (nonatomic, assign) int bigramCount;
+/// 二元搭配哈希表（prev + 0x1F + next → weight），解码与组词时 O(1) 查语境概率
+@property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *bigramMap;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *wordPinyin;
 @property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysFull;
 @property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysT9;
@@ -348,11 +350,18 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     int b = kIMEBigramCount;
     _bigrams = (IMEBigramItem *)calloc((size_t)b, sizeof(IMEBigramItem));
     _bigramCount = b;
+    NSMutableDictionary<NSString *, NSNumber *> *bmap = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)b];
     for (int i = 0; i < b; i++) {
         _bigrams[i].prev = kIMEBigrams[i].prev;
         _bigrams[i].next = kIMEBigrams[i].next;
         _bigrams[i].weight = kIMEBigrams[i].weight;
+        NSString *pk = [NSString stringWithUTF8String:kIMEBigrams[i].prev];
+        NSString *nk = [NSString stringWithUTF8String:kIMEBigrams[i].next];
+        if (pk.length && nk.length) {
+            bmap[[pk stringByAppendingFormat:@"\x1f%@", nk]] = @(kIMEBigrams[i].weight);
+        }
     }
+    _bigramMap = [bmap copy];
 
     NSMutableArray<NSString *> *chars = [NSMutableArray arrayWithCapacity:1000];
     NSMutableSet<NSString *> *seenChar = [NSMutableSet set];
@@ -524,13 +533,21 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     return out;
 }
 
-// 按音节实时组合高频双字/三字词组，覆盖词库里缺失的任意常用搭配（如 6474 → 你去）
+- (int)bigramWeightFrom:(NSString *)prev to:(NSString *)next {
+    if (prev.length == 0 || next.length == 0) return 0;
+    NSNumber *n = self.bigramMap[[prev stringByAppendingFormat:@"\x1f%@", next]];
+    return n ? n.intValue : 0;
+}
+
+// 按音节实时组合高频双字/三字词组（词库缺的常用搭配，如 6474 → 你去）。
+// 主流输入法做法：只保留有真实语料搭配支撑的组合，绝不把「尼好 / 你号 / 米糕卜」这类
+// 随机拼字塞进候选。每个相邻字对必须能在二元搭配表里查到权重，否则直接丢掉。
 - (NSArray<NSDictionary *> *)generatedPhrasesForInput:(NSString *)input limit:(NSInteger)limit {
     NSArray<NSString *> *segs = [self syllablesForInput:input];
     if (segs.count < 2 || segs.count > 3) return @[];
     BOOL t9Mode = ([input characterAtIndex:0] >= '0' && [input characterAtIndex:0] <= '9');
     NSDictionary<NSString *, NSMutableArray<NSDictionary *> *> *idx = t9Mode ? self.syllableCharsT9 : self.syllableCharsFull;
-    NSInteger perSyl = (segs.count == 2) ? 24 : 10;
+    NSInteger perSyl = (segs.count == 2) ? 10 : 5;
     NSMutableArray<NSArray<NSDictionary *> *> *choices = [NSMutableArray arrayWithCapacity:segs.count];
     for (NSString *seg in segs) {
         NSArray *arr = idx[seg];
@@ -545,9 +562,19 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
             return;
         }
         for (NSDictionary *it in choices[k]) {
+            NSString *ch = it[@"w"];
+            if (ch.length != 1) continue;
+            if ([it[@"f"] intValue] < 1500) continue; // 冷僻字不进实时组词
+            int bw = 0;
+            if (k > 0) {
+                NSString *prev = [cur substringFromIndex:cur.length - 1];
+                bw = [self bigramWeightFrom:prev to:ch];
+                if (bw <= 0) continue; // 无语料支撑的搭配直接丢
+            }
             NSUInteger oldLen = cur.length;
-            [cur appendString:it[@"w"]];
-            walk(k + 1, cur, score + log([it[@"f"] doubleValue] + 1.0));
+            [cur appendString:ch];
+            double add = log([it[@"f"] doubleValue] + 1.0) + (k > 0 ? log((double)bw + 1.0) * 0.1 : 0.0);
+            walk(k + 1, cur, score + add);
             [cur deleteCharactersInRange:NSMakeRange(oldLen, cur.length - oldLen)];
         }
     };
@@ -556,7 +583,7 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
         if (sa > sb) return NSOrderedAscending;
         if (sa < sb) return NSOrderedDescending;
-        return NSOrderedSame;
+        return [a[@"w"] compare:b[@"w"]];
     }];
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -662,6 +689,14 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
     const char *inC = raw.UTF8String;
     size_t inLen = strlen(inC);
+    // 前缀词组必须落在音节边界上：主流输入法在音节图上取词，
+    // 不允许把 xia 当成 xian 的前缀、或把半个音节当成一个词。
+    NSMutableSet<NSNumber *> *bounds = [NSMutableSet setWithObject:@0];
+    NSUInteger acc = 0;
+    for (NSString *syl in [self syllablesForInput:raw]) {
+        acc += syl.length;
+        if (acc <= inLen) [bounds addObject:@(acc)];
+    }
     NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
 
     for (int i = 0; i < self.builtinCount; i++) {
@@ -669,6 +704,7 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         const char *k = t9Mode ? it.t9 : it.full;
         size_t kl = strlen(k);
         if (kl == 0 || kl >= inLen) continue;
+        if (![bounds containsObject:@(kl)]) continue;
         if (strncmp(inC, k, kl) != 0) continue;
         NSString *w = [NSString stringWithUTF8String:it.word];
         if (w.length < 2) continue;
@@ -719,48 +755,77 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     return [raw hasPrefix:key] ? key : nil;
 }
 
-/* 任意位置子串候选：旧版只做整串精确匹配与前缀匹配，长句里夹在中间的「有」「袜子」「吗」全部消失。
-   这里在整串按键里搜索所有词条的键串，按位置靠前、词长更长、词频更高排序。 */
+/* 任意位置子串候选（主流输入法「音节图 + 词图」里的中间词边）：
+   匹配起点和终点必须都落在音节边界上，绝不允许从 xiang 中间抠出 xian 当西安、
+   或从「吃饭了吗」尾巴抠出 le(53) 当候选。单音节输入直接不出子串词，只走同音字。
+   多字词排在单字之前，单字最多带 8 个同音字，避免候选栏被同音字刷屏。 */
 - (NSArray<NSDictionary *> *)substringCandidatesForInput:(NSString *)input
                                                    t9Mode:(BOOL)t9Mode
                                                     limit:(NSInteger)limit {
     NSString *raw = imeNormalizeInput(input ?: @"");
     const char *inC = raw.UTF8String;
     size_t inLen = strlen(inC);
-    if (inLen < 2) return @[];
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:160];
+    if (inLen < 3 || limit <= 0) return @[];
+    NSArray<NSString *> *segs = [self syllablesForInput:raw];
+    if (segs.count < 2) return @[];
+    NSMutableSet<NSNumber *> *bounds = [NSMutableSet setWithObject:@0];
+    NSUInteger acc = 0;
+    for (NSString *syl in segs) {
+        acc += syl.length;
+        if (acc <= inLen) [bounds addObject:@(acc)];
+    }
+    if (![bounds containsObject:@(inLen)]) return @[];
+
+    NSMutableArray<NSDictionary *> *multi = [NSMutableArray arrayWithCapacity:120];
+    NSMutableArray<NSDictionary *> *single = [NSMutableArray arrayWithCapacity:120];
     for (int i = 0; i < self.builtinCount; i++) {
         IMEBuiltinItem it = self.builtin[i];
         const char *k = t9Mode ? it.t9 : it.full;
         size_t kl = strlen(k);
         if (kl == 0 || kl > inLen) continue;
-        const char *hit = strstr(inC, k);
-        if (!hit) continue;
-        size_t pos = (size_t)(hit - inC);
+        NSUInteger hitPos = NSNotFound;
+        for (size_t st = 0; st + kl <= inLen; st++) {
+            if (![bounds containsObject:@(st)] || ![bounds containsObject:@(st + kl)]) continue;
+            if (memcmp(inC + st, k, kl) == 0) { hitPos = st; break; }
+        }
+        if (hitPos == NSNotFound) continue;
         NSString *w = [NSString stringWithUTF8String:it.word];
         NSUInteger cl = w.length;
         if (cl == 0) continue;
         if (cl == 1 && it.freq < 3000) continue;
         if (cl >= 2 && it.freq < 500) continue;
-        double score = 1450000000.0 + (double)cl * 14000000.0
-                     - (double)pos * 600000.0
-                     + log((double)it.freq + 1.0) * 20.0
-                     + (pos == 0 ? 15000000.0 : 0.0)
-                     + (kl == inLen ? 30000000.0 : 0.0);
-        [items addObject:@{@"w": w, @"s": @(score)}];
+        NSInteger spanSyl = 0;
+        for (size_t b = hitPos + 1; b <= hitPos + kl; b++) {
+            if ([bounds containsObject:@(b)]) spanSyl++;
+        }
+        double score = 1260000000.0 + MIN((double)cl, 3.0) * 10000000.0
+                     + (double)spanSyl * 6000000.0
+                     - (double)hitPos * 400000.0
+                     + log((double)it.freq + 1.0) * 300.0;
+        if (cl >= 2) [multi addObject:@{@"w": w, @"s": @(score)}];
+        else [single addObject:@{@"w": w, @"s": @(score)}];
     }
-    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    NSComparator byScore = ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
         if (sa > sb) return NSOrderedAscending;
         if (sa < sb) return NSOrderedDescending;
         return [a[@"w"] compare:b[@"w"]];
-    }];
-    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:limit];
+    };
+    [multi sortUsingComparator:byScore];
+    [single sortUsingComparator:byScore];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:(NSUInteger)limit];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    for (NSDictionary *it in items) {
-        NSString *w = it[@"w"];
-        if (!w || [seen containsObject:w]) continue;
-        [seen addObject:w];
+    NSInteger singleCap = MIN((NSInteger)8, limit);
+    NSInteger multiCap = MAX((NSInteger)2, (NSInteger)limit - singleCap);
+    for (NSDictionary *it in multi) {
+        if ([seen containsObject:it[@"w"]]) continue;
+        [seen addObject:it[@"w"]];
+        [out addObject:it];
+        if ((NSInteger)out.count >= multiCap) break;
+    }
+    for (NSDictionary *it in single) {
+        if ([seen containsObject:it[@"w"]]) continue;
+        [seen addObject:it[@"w"]];
         [out addObject:it];
         if ((NSInteger)out.count >= limit) break;
     }
@@ -842,7 +907,7 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         double score = 1860000000.0 + (double)rec.seq * 0.01
                      + (double)MIN(rec.hits, 100) * 0.1
                      + (level == 3 ? 500000.0 : 0.0);
-        [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+        [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
         if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
 
@@ -879,52 +944,71 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         }
         if (level == 0) continue;
         double score = 2000000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
-        [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+        [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
     }
 
-    // 2) 内置真实高频词库 + 102 条高频对话词组/整句（jieba 词频 + 主流语序）
-    //    单字精确命中保持首选，其后立刻给出常用双字词、词组与整句，确保第一屏可见
+    NSArray<NSString *> *inputSegs = [self syllablesForInput:input];
+    NSInteger segCount = (NSInteger)inputSegs.count;
+    BOOL completeSyllable = t9Mode ? (self.displayT9Syllable[input] != nil)
+                                   : [self.displayFullKeys containsObject:input];
+
+    // 2) 内置词库：按主流输入法的「音节图 + 词图」分层打分
+    //    ① 整串精确命中：单音节同音字（53 → 了/可/乐，9264 → 王/往/杨/阳）优先于歧义切词（哑谜/米糕/溺死）
+    //    ② 未打完的音节/词组补全：整档低于任何完整命中，整个音节已输完时不再拿更长的词当补全
+    //    ③ 首字母简拼：只做保底
     int n = kIMELexiconCount;
     for (int i = 0; i < self.builtinCount; i++) {
         IMEBuiltinItem it = self.builtin[i];
         int level = t9Mode ? imeMatchT9Level(it.t9, inC) : imeMatchLevel(it.full, it.initials, inC);
         if (level == 0) continue;
+        if (level == 2 && completeSyllable) continue;
         double lf = log((double)it.freq + 1.0);
         BOOL phrase = (i >= n);
         double score = 0;
         if (level == 3) {
-            if (it.syllables == 1) {
-                // 多音节输入时单字一律让位给词组/整句，不再抢第一屏
-                score = (inLen >= 3 ? 1400000000.0 : 1500000000.0) + lf * 100000.0;
-            } else if (phrase) {
-                score = 1950000000.0 + it.syllables * 1000000.0 + lf * 10000.0;
-                if (strlen(it.t9) == inLen || (strlen(it.full) == inLen)) hasExactWholePhrase = YES;
+            if (it.syllables == 1 && it.word[0] != '\0') {
+                score = (t9Mode ? 1550000000.0 : 1500000000.0) + lf * 100000.0;
             } else {
-                score = 1300000000.0 + it.syllables * 10000000.0 + lf * 10000.0;
+                BOOL canonicalSplit = (it.syllables == segCount);
+                BOOL strong = phrase || it.freq >= (t9Mode ? 20000 : 0);
+                if (t9Mode && (!canonicalSplit || !strong)) {
+                    // 九键歧义切词（9264 的哑谜、64426 的米糕、6474 的溺死）：频率不够硬就压到同音字之后
+                    score = 1120000000.0 + lf * 100000.0;
+                } else if (!t9Mode && !canonicalSplit && it.freq < 50000) {
+                    // 26 键同理：xian 的「西安 / 西岸」先让位给 先 / 现 / 线 / 县
+                    score = 1340000000.0 + lf * 100000.0;
+                } else {
+                    score = 1500000000.0 + lf * 1500000.0 + it.syllables * 2000000.0
+                          + (phrase ? 12000000.0 : 0.0);
+                }
             }
+            if (phrase && it.syllables > 1) hasExactWholePhrase = YES;
         } else if (level == 2) {
-            // 覆盖率 = 候选键长 / 输入长度（越接近 1 表示覆盖越多输入），旧写法分子分母颠倒导致长输入单字霸屏
-            double cover = t9Mode ? ((double)strlen(it.t9) / (double)inLen)
-                                  : ((double)strlen(it.full) / (double)inLen);
-            score = 1000000000.0 + cover * 300000000.0 + lf * 10000.0
-                  + it.syllables * 1000000.0 + (phrase ? 20000000.0 : 0.0);
+            double kl = t9Mode ? (double)strlen(it.t9) : (double)strlen(it.full);
+            double cover = MIN(1.0, kl / (double)MAX((size_t)1, inLen));
+            score = 960000000.0 + cover * 120000000.0 + lf * 10000.0
+                  + it.syllables * 1000000.0 + (phrase ? 5000000.0 : 0.0);
         } else {
-            score = 100000000.0 + lf * 10000.0 + it.syllables * 10000.0;
+            score = 90000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
-        [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+        [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
     }
 
-    // 2.5) 词组优先：按音节实时组合高频双字/三字词组，补上词库里缺的常用搭配
-    NSArray<NSDictionary *> *gen = [self generatedPhrasesForInput:input limit:24];
-    for (NSDictionary *it in gen) {
-        double combined = [it[@"s"] doubleValue];
-        double tier = (combined > 20.0) ? 1420000000.0 : 1280000000.0;
-        [items addObject:@{@"w": it[@"w"], @"s": @(tier + combined * 10000.0), @"exact": @1}];
+    // 2.5) 音节实时组词：只保留有二元搭配语料支撑的组合，放在完整词之后
+    if (segCount == 2 || segCount == 3) {
+        NSArray<NSDictionary *> *gen = [self generatedPhrasesForInput:input limit:8];
+        NSInteger gj = 0;
+        for (NSDictionary *it in gen) {
+            double combined = [it[@"s"] doubleValue];
+            double score = 1420000000.0 + combined * 10000.0 - (double)gj * 100000.0;
+            [items addObject:@{@"w": it[@"w"], @"s": @(score), @"exact": @1}];
+            gj++;
+        }
     }
 
-    // 3) 整句 / 多词连续输入：把整串输入按词条分词拼接，支持任意长度（九键数字串与 26 键字母串通用）
-    if (inLen >= 3) {
-        NSArray<NSString *> *combo = [self sentenceCandidatesForInput:input t9Mode:t9Mode limit:12];
+    // 3) 整句解码：至少 4 个音节才出整句（3 音节以内候选栏词组已够，避免「你奇案」这类硬拼句）
+    if (segCount >= 4) {
+        NSArray<NSString *> *combo = [self sentenceCandidatesForInput:input t9Mode:t9Mode limit:3];
         NSInteger r = 0;
         for (NSString *w in combo) {
             if (w.length == 0) continue;
@@ -934,9 +1018,8 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         }
     }
 
-    // 3.5) 整句词库没有完整命中时，给出可先上屏的多字前缀词组（如「你好」），
-    //      点选后只消耗对应按键，余下按键继续出「吃饭了吗」，绝不直接掉回单字
-    if (!hasExactWholePhrase && inLen >= 3) {
+    // 3.5) 前缀词组：整句没完整命中且至少 3 音节，先给可上屏的词组（音节边界对齐）
+    if (!hasExactWholePhrase && segCount >= 3) {
         NSArray<NSDictionary *> *chunks = [self leadingPhraseCandidatesForInput:input limit:16];
         for (NSDictionary *ch in chunks) {
             double score = 1800000000.0 + [ch[@"s"] doubleValue];
@@ -944,8 +1027,8 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         }
     }
 
-    // 3.6) 任意位置词组与高频单字：长句中间夹的「有」「袜子」「吗」照样进候选
-    if (inLen >= 2) {
+    // 3.6) 音节对齐的子串候选：至少 2 音节；单音节输入只出同音字，绝不做跨词乱切
+    if (segCount >= 2) {
         NSArray<NSDictionary *> *subs = [self substringCandidatesForInput:input t9Mode:t9Mode limit:24];
         for (NSDictionary *it in subs) {
             [items addObject:@{@"w": it[@"w"], @"s": it[@"s"], @"exact": @1}];
@@ -975,8 +1058,10 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:60];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
-        // 整句与长短语交给上方「整句预选栏」；候选栏只保留 1~3 字的单字和词组
-        if (w.length > 3 || [it[@"combo"] boolValue]) continue;
+        // 整句与长短语交给上方「整句预选栏」；候选栏保留 1~3 字词组，
+        // 但整串精确命中的完整词（如 woxiangnile → 我想你了）必须留在候选栏第一位，不能只剩被截断的前缀
+        if ([it[@"combo"] boolValue]) continue;
+        if (w.length > 3 && ![it[@"whole"] boolValue]) continue;
         [out addObject:w];
         if (out.count >= 60) break;
     }
@@ -988,9 +1073,13 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
                                               limit:(NSInteger)limit {
     NSArray<NSDictionary *> *items = [self rankedItemsForInput:rawInput context:context];
     NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:MAX(1, limit)];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
         if (w.length < 4) continue;
+        if (![it[@"exact"] boolValue]) continue; // 整句栏只收整串命中，不混入更长的补全词
+        if ([seen containsObject:w]) continue;
+        [seen addObject:w];
         [out addObject:w];
         if ((NSInteger)out.count >= limit) break;
     }
@@ -1000,7 +1089,9 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
 - (NSArray<NSString *> *)sentenceCandidatesForInput:(NSString *)input t9Mode:(BOOL)t9Mode limit:(NSInteger)limit {
     const char *inC = input.UTF8String;
     size_t n = strlen(inC);
-    if (n == 0) return @[];
+    if (n == 0 || limit <= 0) return @[];
+    // 整句解码只服务长句：至少 4 个音节；短输入交给候选栏词组，避免「你奇案」这类硬拼句
+    if ([self syllablesForInput:input].count < 4) return @[];
     NSMutableArray<NSMutableArray<NSNumber *> *> *matches = [NSMutableArray arrayWithCapacity:n];
     for (size_t pos = 0; pos < n; pos++) {
         // 单字与多字词分开留名额：否则「好/那/哦/鄂」这类超高词频单字会把「干吗」挤出候选
@@ -1030,8 +1121,9 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
             if (sa < sb) return NSOrderedDescending;
             return NSOrderedSame;
         }];
-        if (singles.count > 10) [singles removeObjectsInRange:NSMakeRange(10, singles.count - 10)];
-        if (multis.count > 14) [multis removeObjectsInRange:NSMakeRange(14, multis.count - 14)];
+        // 单字每位置只留最常用 1 个（了 之后直接砍掉 乐/勒/仂/叻 这类凑整句的生僻字），多字词留 2 个
+        if (singles.count > 1) [singles removeObjectsInRange:NSMakeRange(1, singles.count - 1)];
+        if (multis.count > 2) [multis removeObjectsInRange:NSMakeRange(2, multis.count - 2)];
         NSMutableArray<NSNumber *> *m = [NSMutableArray arrayWithArray:multis];
         [m addObjectsFromArray:singles];
         [m sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
@@ -1047,11 +1139,11 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
     __block NSInteger visited = 0;
     __weak typeof(self) ws = self;
-    __block void (^dfs)(size_t, NSMutableString *, double, NSInteger);
-    dfs = ^(size_t pos, NSMutableString *cur, double score, NSInteger segs) {
+    __block void (^dfs)(size_t, NSMutableString *, double, NSInteger, NSString *);
+    dfs = ^(size_t pos, NSMutableString *cur, double score, NSInteger segs, NSString *lastChar) {
         IMEEngine *ss = ws;
         if (!ss) return;
-        if (visited > 12000 || found.count > 120) return;
+        if (visited > 8000 || found.count > 60) return;
         visited++;
         if (pos >= n) {
             if (cur.length > 0) [found addObject:@{@"w": [cur copy], @"s": @(score)}];
@@ -1065,24 +1157,32 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
             if (kl == 0) continue;
             NSString *part = [NSString stringWithUTF8String:it.word];
             if (part.length == 0) continue;
-            // 多字词加分、碎单字扣分，避免「好那哦鄂」这类逐字乱拼盖过「干吗呢」
-            double add = log((double)it.freq + 1.0) + (part.length >= 2 ? 10.0 + (double)part.length * 2.0 : -8.0);
+            // 多字词给正分，单字重罚（只用最常用字）；相邻字再按二元搭配加减，杜绝生僻尾字凑整句
+            double add = log((double)it.freq + 1.0)
+                       + (part.length >= 2 ? (10.0 + (double)part.length * 2.0) : -10.0);
+            if (lastChar.length) {
+                int bw = [ss bigramWeightFrom:lastChar to:[part substringToIndex:1]];
+                add += (bw > 0 ? 2.5 : -4.0);
+            }
             NSUInteger oldLen = cur.length;
             [cur appendString:part];
-            dfs(pos + kl, cur, score + add, segs + 1);
+            dfs(pos + kl, cur, score + add, segs + 1, [part substringFromIndex:part.length - 1]);
             [cur deleteCharactersInRange:NSMakeRange(oldLen, cur.length - oldLen)];
         }
     };
-    dfs(0, [NSMutableString string], 0.0, 0);
+    dfs(0, [NSMutableString string], 0.0, 0, @"");
     [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
         if (sa > sb) return NSOrderedAscending;
         if (sa < sb) return NSOrderedDescending;
-        return NSOrderedSame;
+        return [a[@"w"] compare:b[@"w"]];
     }];
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    if (found.count == 0) return out;
+    double best = [found[0][@"s"] doubleValue];
     for (NSDictionary *d in found) {
+        if ([d[@"s"] doubleValue] < best - 6.0) break; // 明显更差的拼句直接砍掉
         NSString *w = d[@"w"];
         if (w.length == 0 || [seen containsObject:w]) continue;
         [seen addObject:w];

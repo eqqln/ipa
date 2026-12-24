@@ -5,13 +5,19 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static NSInteger const kIMEGrid = 24;
-static NSInteger const kIMEHistBins = 8;
+#define IME_HW_GRID 32
+#define IME_HW_CELLS 4
+#define IME_HW_DIRS 8
+#define IME_HW_DIMS (IME_HW_CELLS * IME_HW_CELLS * IME_HW_DIRS)
 
-/* 8 方向梯度直方图：打印体模板与手写笔画共用的形状特征，
-   纯距离变换会把「你」错认成「肯」这类轮廓相近的字，方向分布能拉开差距 */
+static NSInteger const kIMEGrid = IME_HW_GRID;
+
+/* 4×4 分格 × 8 方向梯度直方图（128 维，L2 归一化）：
+   既保留字形整体结构（哪一格有横/竖/撇/捺），又拉开「你 / 肯 / 震」这类轮廓近似的字。 */
 static void imeGradientHist(const float *ink, NSInteger G, double *hist) {
-    for (int b = 0; b < kIMEHistBins; b++) hist[b] = 0.0;
+    for (int i = 0; i < IME_HW_DIMS; i++) hist[i] = 0.0;
+    if (G < 3) return;
+    NSInteger cellSize = MAX((NSInteger)1, G / IME_HW_CELLS);
     for (NSInteger y = 1; y < G - 1; y++) {
         for (NSInteger x = 1; x < G - 1; x++) {
             NSInteger i = y * G + x;
@@ -21,16 +27,19 @@ static void imeGradientHist(const float *ink, NSInteger G, double *hist) {
             double mag = hypot(gx, gy);
             if (mag < 0.01) continue;
             double ang = atan2(gy, gx) + M_PI;
-            int bin = (int)floor(ang / (2.0 * M_PI) * kIMEHistBins);
+            int bin = (int)floor(ang / (2.0 * M_PI) * IME_HW_DIRS);
             if (bin < 0) bin = 0;
-            if (bin >= kIMEHistBins) bin = (int)kIMEHistBins - 1;
-            hist[bin] += mag;
+            if (bin >= IME_HW_DIRS) bin = IME_HW_DIRS - 1;
+            NSInteger cx = MIN((NSInteger)IME_HW_CELLS - 1, x / cellSize);
+            NSInteger cy = MIN((NSInteger)IME_HW_CELLS - 1, y / cellSize);
+            hist[(cy * IME_HW_CELLS + cx) * IME_HW_DIRS + bin] += mag;
         }
     }
-    double sum = 0.0;
-    for (int b = 0; b < kIMEHistBins; b++) sum += hist[b];
-    if (sum > 0.0) {
-        for (int b = 0; b < kIMEHistBins; b++) hist[b] /= sum;
+    double norm = 0.0;
+    for (int i = 0; i < IME_HW_DIMS; i++) norm += hist[i] * hist[i];
+    norm = sqrt(norm);
+    if (norm > 1e-9) {
+        for (int i = 0; i < IME_HW_DIMS; i++) hist[i] /= norm;
     }
 }
 
@@ -57,36 +66,70 @@ static void imeDistanceTransform(const float *ink, float *dist, NSInteger G) {
     }
 }
 
-static NSArray<NSNumber *> *imeRenderGlyph(NSString *ch, NSInteger G) {
-    CGFloat side = (CGFloat)(G * 4);
-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), YES, 1.0);
+/* 打印体模板渲染：先 4 倍超采样画字，再按墨迹外框裁切，
+   用与手写笔迹完全相同的规则（等比缩放 + 居中 + 1.5 格留白）落到 G×G 网格。
+   旧写法直接缩到 24×24 再硬阈值，细笔画被糊掉，且模板按字身框居中、和手写外框错位。 */
+static void imeRenderGlyphInk(NSString *ch, NSInteger G, float *outInk) {
+    NSInteger N = G * G;
+    for (NSInteger i = 0; i < N; i++) outInk[i] = 0.0f;
+    CGFloat H = (CGFloat)(G * 4);
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(H, H), YES, 1.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return; }
     CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
-    CGContextFillRect(ctx, CGRectMake(0, 0, side, side));
-    UIFont *font = [UIFont systemFontOfSize:side * 0.86 weight:UIFontWeightRegular];
+    CGContextFillRect(ctx, CGRectMake(0, 0, H, H));
+    UIFont *font = [UIFont systemFontOfSize:H * 0.78 weight:UIFontWeightRegular];
     NSDictionary *attr = @{NSFontAttributeName: font, NSForegroundColorAttributeName: [UIColor blackColor]};
     CGSize ts = [ch sizeWithAttributes:attr];
-    [ch drawAtPoint:CGPointMake((side - ts.width) / 2.0, (side - ts.height) / 2.0) withAttributes:attr];
+    [ch drawAtPoint:CGPointMake((H - ts.width) / 2.0, (H - ts.height) / 2.0) withAttributes:attr];
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
+    if (!img.CGImage) return;
 
-    NSMutableArray<NSNumber *> *bits = [NSMutableArray arrayWithCapacity:G * G];
-    for (NSInteger i = 0; i < G * G; i++) [bits addObject:@0];
-    if (!img.CGImage) return bits;
-
+    NSInteger hi = (NSInteger)H;
+    uint8_t *raw = (uint8_t *)calloc((size_t)(hi * hi), 1);
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
-    CGContextRef bmp = CGBitmapContextCreate(NULL, (size_t)G, (size_t)G, 8, (size_t)G, cs, kCGImageAlphaNone);
+    CGContextRef bmp = CGBitmapContextCreate(raw, (size_t)hi, (size_t)hi, 8, (size_t)hi, cs, kCGImageAlphaNone);
     CGColorSpaceRelease(cs);
-    if (!bmp) return bits;
-    CGContextDrawImage(bmp, CGRectMake(0, 0, (CGFloat)G, (CGFloat)G), img.CGImage);
-    uint8_t *raw = CGBitmapContextGetData(bmp);
-    if (raw) {
-        for (NSInteger i = 0; i < G * G; i++) {
-            bits[i] = @(raw[i] < 200 ? 1 : 0);
+    if (!bmp) { free(raw); return; }
+    CGContextDrawImage(bmp, CGRectMake(0, 0, H, H), img.CGImage);
+    CGContextRelease(bmp);
+
+    NSInteger minX = hi, minY = hi, maxX = -1, maxY = -1;
+    for (NSInteger y = 0; y < hi; y++) {
+        for (NSInteger x = 0; x < hi; x++) {
+            if (raw[y * hi + x] < 170) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
         }
     }
-    CGContextRelease(bmp);
-    return bits;
+    if (maxX < minX || maxY < minY) { free(raw); return; }
+    double bw = (double)(maxX - minX + 1), bh = (double)(maxY - minY + 1);
+    double margin = 1.5;
+    double scale = MIN((double)(G - 2.0 * margin) / MAX(bw, 1.0),
+                       (double)(G - 2.0 * margin) / MAX(bh, 1.0));
+    double offX = (double)G / 2.0 - (minX + bw / 2.0) * scale;
+    double offY = (double)G / 2.0 - (minY + bh / 2.0) * scale;
+    for (NSInteger ty = 0; ty < G; ty++) {
+        for (NSInteger tx = 0; tx < G; tx++) {
+            double sx = ((double)tx - offX) / scale;
+            double sy = ((double)ty - offY) / scale;
+            BOOL hit = NO;
+            for (int dy = -1; dy <= 1 && !hit; dy++) {
+                for (int dx = -1; dx <= 1 && !hit; dx++) {
+                    NSInteger px = (NSInteger)llround(sx) + dx;
+                    NSInteger py = (NSInteger)llround(sy) + dy;
+                    if (px < 0 || py < 0 || px >= hi || py >= hi) continue;
+                    if (raw[py * hi + px] < 170) hit = YES;
+                }
+            }
+            if (hit) outInk[ty * G + tx] = 1.0f;
+        }
+    }
+    free(raw);
 }
 
 static void imeSetInk(float *ink, NSInteger G, NSInteger x, NSInteger y, NSInteger radius) {
@@ -173,20 +216,19 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     NSInteger N = G * G;
     NSMutableArray *arr = [NSMutableArray arrayWithCapacity:1200];
     NSArray<NSString *> *chars = [[IMEEngine shared] handwritingCharSet];
+    float *ink = (float *)malloc((size_t)N * sizeof(float));
+    float *dist = (float *)malloc((size_t)N * sizeof(float));
+    double *hist = (double *)malloc(sizeof(double) * IME_HW_DIMS);
     for (NSString *ch in chars) {
-        NSArray<NSNumber *> *bits = imeRenderGlyph(ch, G);
-        float *ink = (float *)malloc((size_t)N * sizeof(float));
-        float *dist = (float *)malloc((size_t)N * sizeof(float));
-        double hist[kIMEHistBins];
-        for (NSInteger i = 0; i < N; i++) ink[i] = bits[i].floatValue;
+        imeRenderGlyphInk(ch, G, ink);
         imeDistanceTransform(ink, dist, G);
         imeGradientHist(ink, G, hist);
         [arr addObject:@{@"ch": ch,
                          @"ink": [NSData dataWithBytes:ink length:(size_t)N * sizeof(float)],
                          @"dist": [NSData dataWithBytes:dist length:(size_t)N * sizeof(float)],
-                         @"hist": [NSData dataWithBytes:hist length:sizeof(hist)]}];
-        free(ink); free(dist);
+                         @"hist": [NSData dataWithBytes:hist length:sizeof(double) * IME_HW_DIMS]}];
     }
+    free(ink); free(dist); free(hist);
     self.templates = arr;
 }
 
@@ -210,7 +252,7 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     NSInteger uCount = 0;
     for (NSInteger i = 0; i < N; i++) if (uInk[i] > 0.5f) uCount++;
     if (uCount < 2) { free(uInk); free(uDist); return @[]; }
-    double uHist[kIMEHistBins];
+    double *uHist = (double *)malloc(sizeof(double) * IME_HW_DIMS);
     imeGradientHist(uInk, G, uHist);
 
     NSMutableArray<NSDictionary *> *scored = [NSMutableArray arrayWithCapacity:self.templates.count];
@@ -222,22 +264,29 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         double a = 0, b = 0;
         NSInteger tCount = 0, inter = 0, uni = 0;
         for (NSInteger i = 0; i < N; i++) {
-            BOOL ui = uInk[i] > 0.5f, ti = tInk[i] > 0.5f;
+            BOOL ui = uInk[i] > 0.5f, tj = tInk[i] > 0.5f;
             if (ui) a += tDist[i];
-            if (ti) { b += uDist[i]; tCount++; }
-            if (ui && ti) inter++;
-            if (ui || ti) uni++;
+            if (tj) { b += uDist[i]; tCount++; }
+            if (ui && tj) inter++;
+            if (ui || tj) uni++;
         }
         if (tCount == 0) continue;
         a /= (double)uCount;
         b /= (double)tCount;
         double iou = uni > 0 ? (double)inter / (double)uni : 0;
-        double histDiff = 0.0;
-        for (int k = 0; k < kIMEHistBins; k++) histDiff += fabs(uHist[k] - tHist[k]);
-        double freqBonus = ti < 300 ? 0.18 * (1.0 - (double)ti / 300.0) : 0.0;
-        double score = a * 0.55 + b * 0.45 + (1.0 - iou) * 1.2 + histDiff * 2.6 - freqBonus;
+        // 分格方向直方图余弦相似度：结构/笔画走向对了才靠前
+        double dot = 0.0;
+        for (int k = 0; k < IME_HW_DIMS; k++) dot += uHist[k] * tHist[k];
+        double sim = MAX(0.0, MIN(1.0, dot));
+        // 墨量差：区分「一 / 二 / 三」「大 / 太」这类笔画数不同的字
+        double density = fabs((double)uCount - (double)tCount) / (double)MAX(MAX(uCount, tCount), (NSInteger)1);
+        double freqBonus = ti < 300 ? 0.06 * (1.0 - (double)ti / 300.0) : 0.0;
+        double score = (a / (double)G) * 2.2 + (b / (double)G) * 1.9
+                     + (1.0 - sim) * 1.5 + (1.0 - iou) * 0.5
+                     + density * 0.7 - freqBonus;
         [scored addObject:@{@"c": tpl[@"ch"], @"s": @(score)}];
     }
+    free(uHist);
     free(uInk); free(uDist);
 
     [scored sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
@@ -319,6 +368,19 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 - (void)deleteLastChar {
     self.currentStroke = nil;
     if (self.slots.count) [self.slots removeLastObject];
+    self.lastLift = nil;
+    [self setNeedsDisplay];
+    if (self.onStrokesChanged) self.onStrokesChanged();
+}
+
+- (void)deleteLastStroke {
+    self.currentStroke = nil;
+    if (self.slots.count == 0) return;
+    NSMutableArray *slot = self.slots.lastObject;
+    if (slot.count > 0) [slot removeLastObject];
+    if (slot.count == 0) [self.slots removeLastObject];
+    // 回退一笔后仍停留在同一字的书写状态：下一笔按位置继续归到当前 slot
+    self.lastLift = [NSDate date];
     [self setNeedsDisplay];
     if (self.onStrokesChanged) self.onStrokesChanged();
 }
@@ -356,11 +418,11 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     UITouch *t = touches.anyObject;
     CGPoint p = [t locationInView:self];
     NSDate *now = [NSDate date];
-    // 同一字的连续笔画必须落进同一个 slot；按落笔位置 + 1.2 秒间隔判断，
-    // 避免写「你」时被拆成多个字，也避免新起一笔把上一笔清空
+    // 同一字的连续笔画必须落进同一个 slot：写「你」有 7 笔，慢写时每笔间隔可能 1~2 秒，
+    // 旧阈值 1.2 秒会把一个字拆成好几个 slot 认成串字；放宽到 2.6 秒并按落笔位置归属。
     BOOL sameSlot = NO;
     if (self.slots.count > 0 && self.slots.count < 4 && self.lastLift &&
-        [now timeIntervalSinceDate:self.lastLift] < 1.2 &&
+        [now timeIntervalSinceDate:self.lastLift] < 2.6 &&
         [self imeSlot:self.slots.lastObject nearPoint:p]) {
         sameSlot = YES;
     }

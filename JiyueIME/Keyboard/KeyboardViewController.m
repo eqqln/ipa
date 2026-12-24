@@ -1,5 +1,6 @@
 #import "KeyboardViewController.h"
 #import <objc/runtime.h>
+#import <math.h>
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
@@ -30,6 +31,33 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMECandidateSourcePinyin,
     IMECandidateSourceHandwriting
 };
+
+
+/* 符号分类全集：每类第一屏 29 个（第 30 键固定为删除），其余进「更多符号」全屏面板。
+   分类：常用 / 英文 / 中文括号 / 数学 / 箭头 / 序号 / 圈号罗马 / 货币 / 单位 / 图形 / 分数 / 拼音 / 字母 / 希腊 */
+static NSArray<NSDictionary *> *imeSymbolCategories(void) {
+    static NSArray<NSDictionary *> *cats = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cats = @[
+        @{@"name": @"常用", @"items": @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"‘", @"’", @"（", @"）", @"【", @"】", @"《", @"》", @"—", @"…", @"·", @"～", @"／", @"＼", @"￥", @"＄", @"＃", @"＠", @"＆", @"＊", @"＋", @"－", @"×", @"÷", @"＝"]},
+        @{@"name": @"英文", @"items": @[@"/", @"\\", @"~", @"^", @"_", @"|", @"`", @"!", @"@", @"#", @"$", @"%", @"&", @"*", @"(", @")", @"-", @"+", @"=", @"[", @"]", @"{", @"}", @";", @":", @"'", @"\"", @",", @".", @"<", @">", @"?"]},
+        @{@"name": @"中文括号", @"items": @[@"“", @"”", @"‘", @"’", @"（", @"）", @"【", @"】", @"《", @"》", @"「", @"」", @"『", @"』", @"〈", @"〉", @"〔", @"〕", @"〖", @"〗", @"〘", @"〙", @"〚", @"〛", @"﹁", @"﹂", @"＂", @"＇", @"［", @"］", @"｛", @"｝", @"﹙", @"﹚"]},
+        @{@"name": @"数学", @"items": @[@"+", @"−", @"×", @"÷", @"=", @"≠", @"≈", @"±", @"∓", @"<", @">", @"≤", @"≥", @"∞", @"√", @"∛", @"∜", @"∑", @"∏", @"∫", @"∮", @"∂", @"∆", @"∇", @"∈", @"∉", @"⊂", @"⊃", @"∪", @"∩", @"∧", @"∨", @"¬", @"⊥", @"∥", @"∠", @"∟", @"⊙"]},
+        @{@"name": @"箭头", @"items": @[@"←", @"↑", @"→", @"↓", @"↔", @"↕", @"↖", @"↗", @"↘", @"↙", @"⇐", @"⇑", @"⇒", @"⇓", @"⇔", @"⇕", @"↺", @"↻", @"⟲", @"⟳", @"⤴", @"⤵", @"↩", @"↪", @"⬅", @"⬆", @"⬇", @"➡", @"➤", @"➔", @"➜", @"➝", @"➞", @"➟", @"➠", @"➢", @"➣"]},
+        @{@"name": @"序号", @"items": @[@"①", @"②", @"③", @"④", @"⑤", @"⑥", @"⑦", @"⑧", @"⑨", @"⑩", @"⑪", @"⑫", @"⑬", @"⑭", @"⑮", @"⑯", @"⑰", @"⑱", @"⑲", @"⑳", @"❶", @"❷", @"❸", @"❹", @"❺", @"❻", @"❼", @"❽", @"❾", @"❿", @"⓫", @"⓬", @"⓭", @"⓮", @"⓯", @"⓰", @"⓱", @"⓲", @"⓳", @"⓴"]},
+        @{@"name": @"圈号罗马", @"items": @[@"Ⅰ", @"Ⅱ", @"Ⅲ", @"Ⅳ", @"Ⅴ", @"Ⅵ", @"Ⅶ", @"Ⅷ", @"Ⅸ", @"Ⅹ", @"Ⅺ", @"Ⅻ", @"ⅰ", @"ⅱ", @"ⅲ", @"ⅳ", @"ⅴ", @"ⅵ", @"ⅶ", @"ⅷ", @"ⅸ", @"ⅹ", @"⒈", @"⒉", @"⒊", @"⒋", @"⒌", @"⒍", @"⒎", @"⒏", @"⒐", @"⒑", @"⒒", @"⒓", @"⒔", @"⒕", @"⒖", @"⒗", @"⒘", @"⒙", @"⒚", @"⒛"]},
+        @{@"name": @"货币", @"items": @[@"￥", @"＄", @"€", @"£", @"¥", @"₩", @"₽", @"₹", @"₺", @"₴", @"₦", @"₱", @"₡", @"₪", @"₫", @"₭", @"₮", @"₲", @"₵", @"₸", @"¢", @"₿", @"﷼", @"元", @"角", @"分", @"圆", @"₣", @"₤", @"₧", @"₯", @"₰", @"₶"]},
+        @{@"name": @"单位", @"items": @[@"℃", @"℉", @"°", @"′", @"″", @"‰", @"‱", @"№", @"℡", @"Ω", @"Å", @"µ", @"㎎", @"㎏", @"㎜", @"㎝", @"㎞", @"㎡", @"㎥", @"㏄", @"㏎", @"㏒", @"㏑", @"㎀", @"㎁", @"㎂", @"㎃", @"㎄", @"㎈", @"㎉", @"㎐", @"㎑", @"㎒", @"㎓", @"㎔"]},
+        @{@"name": @"图形", @"items": @[@"★", @"☆", @"♠", @"♣", @"♥", @"♦", @"♤", @"♡", @"♢", @"♧", @"♪", @"♫", @"♩", @"♬", @"☀", @"☁", @"☂", @"☃", @"☎", @"☏", @"✉", @"✏", @"✒", @"✔", @"✘", @"✓", @"✗", @"✚", @"✖", @"✞", @"✟", @"☑", @"☒", @"※", @"§", @"¶", @"†", @"‡", @"•", @"‥"]},
+        @{@"name": @"分数", @"items": @[@"½", @"⅓", @"⅔", @"¼", @"¾", @"⅕", @"⅖", @"⅗", @"⅘", @"⅙", @"⅚", @"⅛", @"⅜", @"⅝", @"⅞", @"⅐", @"⅑", @"⅒", @"⁰", @"¹", @"²", @"³", @"⁴", @"⁵", @"⁶", @"⁷", @"⁸", @"⁹", @"⁺", @"⁻", @"⁼", @"⁽", @"⁾", @"ⁿ", @"₀", @"₁", @"₂", @"₃", @"₄", @"₅", @"₆", @"₇", @"₈", @"₉"]},
+        @{@"name": @"拼音", @"items": @[@"ā", @"á", @"ǎ", @"à", @"ē", @"é", @"ě", @"è", @"ī", @"í", @"ǐ", @"ì", @"ō", @"ó", @"ǒ", @"ò", @"ū", @"ú", @"ǔ", @"ù", @"ǖ", @"ǘ", @"ǚ", @"ǜ", @"ü", @"ê", @"ñ", @"ç", @"ß", @"æ", @"œ"]},
+        @{@"name": @"字母", @"items": @[@"A", @"B", @"C", @"D", @"E", @"F", @"G", @"H", @"I", @"J", @"K", @"L", @"M", @"N", @"O", @"P", @"Q", @"R", @"S", @"T", @"U", @"V", @"W", @"X", @"Y", @"Z", @"a", @"b", @"c", @"d", @"e", @"f", @"g", @"h", @"i", @"j", @"k", @"l", @"m", @"n", @"o", @"p", @"q", @"r", @"s", @"t", @"u", @"v", @"w", @"x", @"y", @"z", @"0", @"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9"]},
+        @{@"name": @"希腊", @"items": @[@"α", @"β", @"γ", @"δ", @"ε", @"ζ", @"η", @"θ", @"ι", @"κ", @"λ", @"μ", @"ν", @"ξ", @"ο", @"π", @"ρ", @"σ", @"τ", @"υ", @"φ", @"χ", @"ψ", @"ω", @"Γ", @"Δ", @"Θ", @"Λ", @"Ξ", @"Π", @"Σ", @"Φ", @"Ψ", @"Ω"]},
+        ];
+    });
+    return cats;
+}
 
 @interface KeyboardViewController () <UIGestureRecognizerDelegate, UITextFieldDelegate>
 @property (nonatomic, assign) IMEKeyboardMode mode;
@@ -95,6 +123,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) NSArray<NSString *> *syllablePickPinyin;
 @property (nonatomic, assign) NSInteger modePendingIndex;
 @property (nonatomic, strong) UIView *modeToast;
+@property (nonatomic, assign) NSInteger symbolCategoryIndex;
+@property (nonatomic, strong) UIView *symbolPanel;
+@property (nonatomic, assign) BOOL syllableChipsOpen;
 @end
 
 @implementation KeyboardViewController
@@ -142,6 +173,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.syllablePickIndex = -1;
     self.syllablePickKeys = @[];
     self.syllablePickPinyin = @[];
+    self.symbolCategoryIndex = 0;
+    self.syllableChipsOpen = NO;
 
     self.view.backgroundColor = [UIColor clearColor];
     self.view.clipsToBounds = NO;
@@ -598,6 +631,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)setMode:(IMEKeyboardMode)mode {
     [self hideExpandedCandidates];
+    [self hideAllSymbolsPanel];
+    self.syllableChipsOpen = NO;
     if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
         [self cancelVoice];
     }
@@ -797,6 +832,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     if (self.composing.length == 0) return @"";
     if (self.candidateSource != IMECandidateSourcePinyin) return self.composing;
     BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+    // 26 键全拼：原样连续显示完整字母串（woxiangnile），不按音节/词拆开、不截断；
+    // 需要逐音节挑字时点右侧「音节」按钮再展开，绝不把全拼切得七零八落。
+    if (!t9 && self.pinyinChoice.length == 0) {
+        return self.composing;
+    }
     NSString *preferred = @"";
     if (self.candidates.count > 0) {
         NSInteger idx = MIN(self.selectedCandidateIndex, (NSInteger)self.candidates.count - 1);
@@ -816,14 +856,27 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     if (self.composing.length > 0) {
         NSString *display = [self composingDisplayText];
-        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 300, h)];
-        lab.text = (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickPinyin.count)
+        NSString *shown = (self.syllablePickIndex >= 0 && self.syllablePickIndex < (NSInteger)self.syllablePickPinyin.count)
             ? self.syllablePickPinyin[self.syllablePickIndex]
             : (self.pinyinChoice.length ? self.pinyinChoice : display);
-        lab.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+        UIFont *df = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+        CGFloat dw = MAX(20.0, ceil([shown sizeWithAttributes:@{NSFontAttributeName: df}].width) + 6.0);
+        UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, dw, h)];
+        lab.text = shown;
+        lab.font = df;
         lab.textColor = sk.accent;
+        lab.numberOfLines = 1;
+        lab.lineBreakMode = NSLineBreakByClipping;
+        [lab sizeToFit];
+        CGRect lf = lab.frame;
+        lf.origin.x = x;
+        lf.origin.y = 0;
+        lf.size.width = dw;
+        lf.size.height = h;
+        lab.frame = lf;
         [sv addSubview:lab];
-        x += MIN(310, [display sizeWithAttributes:@{NSFontAttributeName: lab.font}].width + 24);
+        // 拼写区可横向滚动，宽度按真实字母宽度给足，长全拼一个字母都不会被省略号吃掉
+        x += dw + 10;
 
         UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
         clear.frame = CGRectMake(x, 4, 44, h - 8);
@@ -834,8 +887,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [sv addSubview:clear];
         x += 52;
 
-        // 整串多音读法全摊开：9264 → yang / wang / zang / ya ni / wa ni …，整体优先、拆拼垫后
-        if (self.pinyinOptions.count > 1) {
+        // 整串多音读法全摊开：九键 9264 → yang / wang / zang / ya ni / wa ni …，整体优先、拆拼垫后；
+        // 26 键全拼不再额外塞一份「按词拆开」的读法条，顶栏只保留用户打的原字母串
+        if (self.pinyinOptions.count > 1 && (self.mode == IMEKeyboardModeChinese9 || self.pinyinChoice.length > 0)) {
             for (NSString *opt in self.pinyinOptions) {
                 BOOL chosen = [opt isEqualToString:self.pinyinChoice];
                 CGFloat cw = MAX(42, opt.length * 8.0 + 16.0);
@@ -854,25 +908,39 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
                 x += cw + 4;
             }
         }
-        // 逐音节自选：hui lai / zou kai 点哪个音节就出哪个音节的全部同音字
+        // 逐音节自选默认收起：全拼连续显示，点「音节」才展开 hui / lai 这类分节按钮
         if (self.syllablePickPinyin.count >= 2) {
-            for (NSInteger si = 0; si < (NSInteger)self.syllablePickPinyin.count; si++) {
-                NSString *opt = self.syllablePickPinyin[si];
-                BOOL chosen = (si == self.syllablePickIndex);
-                CGFloat cw = MAX(42, opt.length * 9.0 + 16.0);
-                UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
-                chip.frame = CGRectMake(x, 5, cw, h - 10);
-                [chip setTitle:opt forState:UIControlStateNormal];
-                chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-                [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
-                chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
-                chip.layer.cornerRadius = 5;
-                chip.layer.borderWidth = 1;
-                chip.layer.borderColor = [sk.accent CGColor];
-                objc_setAssociatedObject(chip, "ime_syl_idx", @(si), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [chip addTarget:self action:@selector(tapSyllablePick:) forControlEvents:UIControlEventTouchUpInside];
-                [sv addSubview:chip];
-                x += cw + 4;
+            UIButton *sylTog = [UIButton buttonWithType:UIButtonTypeCustom];
+            sylTog.frame = CGRectMake(x, 5, 62, h - 10);
+            [sylTog setTitle:(self.syllableChipsOpen ? @"音节 ▴" : @"音节 ▾") forState:UIControlStateNormal];
+            sylTog.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+            [sylTog setTitleColor:self.syllableChipsOpen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+            sylTog.backgroundColor = self.syllableChipsOpen ? sk.accent : [UIColor whiteColor];
+            sylTog.layer.cornerRadius = 5;
+            sylTog.layer.borderWidth = 1;
+            sylTog.layer.borderColor = [sk.accent CGColor];
+            [sylTog addTarget:self action:@selector(tapSyllableChipsToggle) forControlEvents:UIControlEventTouchUpInside];
+            [sv addSubview:sylTog];
+            x += 66;
+            if (self.syllableChipsOpen) {
+                for (NSInteger si = 0; si < (NSInteger)self.syllablePickPinyin.count; si++) {
+                    NSString *opt = self.syllablePickPinyin[si];
+                    BOOL chosen = (si == self.syllablePickIndex);
+                    CGFloat cw = MAX(42, opt.length * 9.0 + 16.0);
+                    UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+                    chip.frame = CGRectMake(x, 5, cw, h - 10);
+                    [chip setTitle:opt forState:UIControlStateNormal];
+                    chip.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+                    [chip setTitleColor:chosen ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+                    chip.backgroundColor = chosen ? sk.accent : [UIColor whiteColor];
+                    chip.layer.cornerRadius = 5;
+                    chip.layer.borderWidth = 1;
+                    chip.layer.borderColor = [sk.accent CGColor];
+                    objc_setAssociatedObject(chip, "ime_syl_idx", @(si), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [chip addTarget:self action:@selector(tapSyllablePick:) forControlEvents:UIControlEventTouchUpInside];
+                    [sv addSubview:chip];
+                    x += cw + 4;
+                }
             }
         }
 
@@ -930,6 +998,16 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     }
     sv.contentSize = CGSizeMake(x + 10, h);
     sv.contentOffset = CGPointZero;
+}
+
+- (void)tapSyllableChipsToggle {
+    self.syllableChipsOpen = !self.syllableChipsOpen;
+    if (!self.syllableChipsOpen && self.syllablePickIndex >= 0) {
+        self.syllablePickIndex = -1;
+        [self reloadCandidates];
+        return;
+    }
+    [self layoutTopBar];
 }
 
 - (void)tapSyllablePick:(UIButton *)sender {
@@ -993,6 +1071,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)reloadCandidates {
     self.selectedCandidateIndex = 0;
+    if (self.composing.length == 0) self.syllableChipsOpen = NO;
     if (self.mode == IMEKeyboardModeEnglish26) {
         self.pinyinChoice = nil;
         self.pinyinOptions = @[];
@@ -1182,6 +1261,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat x = 8;
     IMESkin *sk = [IMESkin shared];
 
+    if (self.mode == IMEKeyboardModeSymbols) {
+        [self layoutSymbolCategoryBar:sv height:h];
+        return;
+    }
+
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
         BOOL on = [IMEStore shared].syllableSelect;
         UIButton *tog = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1291,6 +1375,163 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         }
     }
     sv.contentSize = CGSizeMake(x + 10, h);
+}
+
+#pragma mark - 符号分类栏 / 全部符号面板
+
+- (void)layoutSymbolCategoryBar:(UIScrollView *)sv height:(CGFloat)h {
+    IMESkin *sk = [IMESkin shared];
+    NSArray<NSDictionary *> *cats = imeSymbolCategories();
+    if (self.symbolCategoryIndex < 0 || self.symbolCategoryIndex >= (NSInteger)cats.count) {
+        self.symbolCategoryIndex = 0;
+    }
+    CGFloat x = 8;
+    UIFont *cf = [UIFont boldSystemFontOfSize:12.5];
+    for (NSInteger i = 0; i < (NSInteger)cats.count; i++) {
+        NSString *name = cats[i][@"name"];
+        CGFloat tw = [name sizeWithAttributes:@{NSFontAttributeName: cf}].width;
+        CGFloat bw = MAX(54, tw + 22);
+        BOOL sel = (i == self.symbolCategoryIndex);
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(x, 4, bw, h - 8);
+        [b setTitle:name forState:UIControlStateNormal];
+        b.titleLabel.font = cf;
+        [b setTitleColor:sel ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+        b.backgroundColor = sel ? sk.accent : [UIColor whiteColor];
+        b.layer.cornerRadius = 7;
+        b.layer.borderWidth = sel ? 0 : 1;
+        b.layer.borderColor = [sk.separator CGColor];
+        b.tag = 4700 + i;
+        [b addTarget:self action:@selector(tapSymbolCategory:) forControlEvents:UIControlEventTouchUpInside];
+        [sv addSubview:b];
+        if (sel) {
+            [sv scrollRectToVisible:CGRectMake(MAX(0, x - 30), 0, MIN(bw + 60, sv.bounds.size.width), h) animated:NO];
+        }
+        x += bw + 4;
+    }
+    UIButton *more = [UIButton buttonWithType:UIButtonTypeCustom];
+    more.frame = CGRectMake(x, 4, 86, h - 8);
+    [more setTitle:@"更多符号 ▾" forState:UIControlStateNormal];
+    [more setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    more.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    more.backgroundColor = [UIColor colorWithRed:0.06 green:0.61 blue:0.50 alpha:1.0];
+    more.layer.cornerRadius = 7;
+    [more addTarget:self action:@selector(showAllSymbolsPanel) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:more];
+    x += 90;
+    sv.contentSize = CGSizeMake(x + 10, h);
+}
+
+- (void)tapSymbolCategory:(UIButton *)sender {
+    NSInteger idx = sender.tag - 4700;
+    NSArray<NSDictionary *> *cats = imeSymbolCategories();
+    if (idx < 0 || idx >= (NSInteger)cats.count) return;
+    self.symbolCategoryIndex = idx;
+    [self rebuildKeys];
+    [self layoutCandidateBar];
+}
+
+- (void)insertSymbolText:(NSString *)sym {
+    if (sym.length == 0) return;
+    if (self.phraseEditMode) [self appendPhraseEditText:sym];
+    else [self.textDocumentProxy insertText:sym];
+    [self resetRecentSentence];
+    [self reloadPredictions];
+}
+
+- (void)showAllSymbolsPanel {
+    if (self.symbolPanel) return;
+    IMESkin *sk = [IMESkin shared];
+    UIView *panel = [[UIView alloc] initWithFrame:self.view.bounds];
+    panel.backgroundColor = sk.keyboardBg;
+    panel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:panel];
+    self.symbolPanel = panel;
+    CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 6, MAX(80, W - 160), 26)];
+    title.text = @"全部符号 · 点一下直接上屏";
+    title.font = [UIFont boldSystemFontOfSize:13];
+    title.textColor = sk.textColor;
+    [panel addSubview:title];
+
+    UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
+    del.frame = CGRectMake(W - 146, 5, 64, 28);
+    [del setTitle:@"删除" forState:UIControlStateNormal];
+    [del setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    del.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    del.backgroundColor = [UIColor colorWithRed:0.90 green:0.30 blue:0.30 alpha:1.0];
+    del.layer.cornerRadius = 6;
+    [del addTarget:self action:@selector(tapPanelDelete) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:del];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(W - 76, 5, 64, 28);
+    [close setTitle:@"收起 ▾" forState:UIControlStateNormal];
+    [close setTitleColor:sk.accent forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    close.backgroundColor = [UIColor whiteColor];
+    close.layer.cornerRadius = 6;
+    close.layer.borderWidth = 1;
+    close.layer.borderColor = [sk.separator CGColor];
+    [close addTarget:self action:@selector(hideAllSymbolsPanel) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:close];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 38, W, MAX(40, H - 42))];
+    scroll.showsVerticalScrollIndicator = YES;
+    scroll.backgroundColor = sk.keyboardBg;
+    [panel addSubview:scroll];
+
+    NSArray<NSDictionary *> *cats = imeSymbolCategories();
+    NSInteger cols = W < 370 ? 6 : 8;
+    CGFloat gap = 4, side = 6, bh = 30;
+    CGFloat bw = (W - 2 * side - (cols - 1) * gap) / (CGFloat)cols;
+    CGFloat y = 4;
+    for (NSDictionary *cat in cats) {
+        UILabel *hd = [[UILabel alloc] initWithFrame:CGRectMake(side + 2, y, W - 2 * side - 4, 20)];
+        hd.text = cat[@"name"];
+        hd.font = [UIFont boldSystemFontOfSize:11.5];
+        hd.textColor = sk.accent;
+        [scroll addSubview:hd];
+        y += 22;
+        NSArray<NSString *> *items = cat[@"items"];
+        for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
+            NSInteger col = i % cols, row = i / cols;
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.frame = CGRectMake(side + col * (bw + gap), y + row * (bh + gap), bw, bh);
+            [b setTitle:items[i] forState:UIControlStateNormal];
+            [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:18];
+            b.titleLabel.adjustsFontSizeToFitWidth = YES;
+            b.titleLabel.minimumScaleFactor = 0.6;
+            b.backgroundColor = [UIColor whiteColor];
+            b.layer.cornerRadius = 6;
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = [sk.separator CGColor];
+            objc_setAssociatedObject(b, "ime_sym", items[i], OBJC_ASSOCIATION_COPY_NONATOMIC);
+            [b addTarget:self action:@selector(tapPanelSymbol:) forControlEvents:UIControlEventTouchUpInside];
+            [scroll addSubview:b];
+        }
+        NSInteger rows = ((NSInteger)items.count + cols - 1) / cols;
+        y += (rows > 0 ? rows : 1) * (bh + gap) + 8;
+    }
+    scroll.contentSize = CGSizeMake(W, y + 8);
+}
+
+- (void)tapPanelSymbol:(UIButton *)sender {
+    NSString *sym = objc_getAssociatedObject(sender, "ime_sym");
+    [self insertSymbolText:sym];
+}
+
+- (void)tapPanelDelete {
+    [self.textDocumentProxy deleteBackward];
+}
+
+- (void)hideAllSymbolsPanel {
+    if (self.symbolPanel) {
+        [self.symbolPanel removeFromSuperview];
+        self.symbolPanel = nil;
+    }
 }
 
 #pragma mark - 更多候选面板（词组 / 整句候选完整展示）
@@ -2265,16 +2506,31 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         return;
     }
 
-    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
-        NSArray *r1 = self.mode == IMEKeyboardModeNumbers
-            ? @[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0"]
-            : @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"‘"];
-        NSArray *r2 = self.mode == IMEKeyboardModeNumbers
-            ? @[@"-", @"/", @":", @";", @"(", @")", @"¥", @"&", @"@", @"\""]
-            : @[@"’", @"（", @"）", @"《", @"》", @"「", @"」", @"—", @"…", @"·"];
-        NSArray *r3 = self.mode == IMEKeyboardModeNumbers
-            ? @[@"符号", @".", @",", @"?", @"!", @"'", @"删除"]
-            : @[@"数字", @"≈", @"±", @"×", @"÷", @"%", @"删除"];
+    if (self.mode == IMEKeyboardModeSymbols) {
+        // 符号分类页：上面候选栏横排分类，键面 3 行 × 10 = 29 个符号 + 第 30 键「删除」
+        NSArray<NSDictionary *> *cats = imeSymbolCategories();
+        NSInteger ci = MAX(0, MIN(self.symbolCategoryIndex, (NSInteger)cats.count - 1));
+        self.symbolCategoryIndex = ci;
+        NSArray<NSString *> *syms = cats[ci][@"items"];
+        for (NSInteger r = 0; r < 3; r++) {
+            NSMutableArray<NSString *> *row = [NSMutableArray arrayWithCapacity:10];
+            for (NSInteger c = 0; c < 10; c++) {
+                NSInteger idx = r * 10 + c;
+                if (idx == 29) [row addObject:@"删除"];
+                else if (idx < (NSInteger)syms.count) [row addObject:syms[idx]];
+                else [row addObject:@""];
+            }
+            [self drawRow:row y:topGap + r * (rowH + gap) rowH:rowH indent:0
+                 specials:(r == 2 ? @[@9] : nil)];
+        }
+        [self drawBottomRowY:bottomY rowH:rowH handwriting:NO];
+        return;
+    }
+
+    if (self.mode == IMEKeyboardModeNumbers) {
+        NSArray *r1 = @[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0"];
+        NSArray *r2 = @[@"-", @"/", @":", @";", @"(", @")", @"¥", @"&", @"@", @"\""];
+        NSArray *r3 = @[@"符号", @".", @",", @"?", @"!", @"'", @"删除"];
         [self drawRow:r1 y:topGap rowH:rowH indent:0 specials:nil];
         [self drawRow:r2 y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
         [self drawRow:r3 y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(6)]];
@@ -2332,13 +2588,16 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     x += unit + gap;
 
     if (handwriting) {
-        [self makeKey:@"识别" frame:CGRectMake(x, y, unit * 1.6, rowH) special:NO tag:2010];
-        x += unit * 1.6 + gap;
-        [self makeKey:@"清除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2011];
+        // 手写专用底行：识别 / 撤销(回退最后一笔) / 清除(整屏) / 删除(删最后一个字，长按连删) / 空格
+        [self makeKey:@"识别" frame:CGRectMake(x, y, unit * 1.4, rowH) special:NO tag:2010];
         x += unit * 1.4 + gap;
-        [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.4, rowH) special:YES tag:2012];
-        x += unit * 1.4 + gap;
-        [self makeKey:@"空格" frame:CGRectMake(x, y, unit * 3.2, rowH) special:NO tag:2004];
+        [self makeKey:@"撤销" frame:CGRectMake(x, y, unit * 1.3, rowH) special:YES tag:2014];
+        x += unit * 1.3 + gap;
+        [self makeKey:@"清除" frame:CGRectMake(x, y, unit * 1.3, rowH) special:YES tag:2011];
+        x += unit * 1.3 + gap;
+        [self makeKey:@"删除" frame:CGRectMake(x, y, unit * 1.3, rowH) special:YES tag:2012];
+        x += unit * 1.3 + gap;
+        [self makeKey:@"空格" frame:CGRectMake(x, y, MAX(unit * 2.0, W - side - x), rowH) special:NO tag:2004];
         return;
     }
 
@@ -2403,6 +2662,11 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     }
     if (tag == 2010) {
         if (self.candidates.count) [self tapCandidateAtIndex:self.selectedCandidateIndex];
+        return;
+    }
+    if (tag == 2014) {
+        [self.handwritingView deleteLastStroke];
+        [self handwritingChanged];
         return;
     }
     if (tag == 2011) {

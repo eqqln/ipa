@@ -1,5 +1,7 @@
 #import "ViewController.h"
 #import <math.h>
+#import <AVFoundation/AVFoundation.h>
+#import <Speech/Speech.h>
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
@@ -36,6 +38,24 @@
 
     [self buildUI];
     [self refresh];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // 键盘扩展里直接申请麦克风/语音识别授权往往不弹窗、静默失败；
+    // 由宿主 App 首次打开时统一申请，扩展随后即可直接使用。
+    static BOOL askedVoicePermission = NO;
+    if (askedVoicePermission) return;
+    askedVoicePermission = YES;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    if ([session respondsToSelector:@selector(requestRecordPermission:)]) {
+        [session requestRecordPermission:^(BOOL granted) {
+            NSLog(@"[JiyueIME] microphone granted=%d", granted);
+        }];
+    }
+    [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
+        NSLog(@"[JiyueIME] speech auth status=%ld", (long)status);
+    }];
 }
 
 - (void)viewDidLayoutSubviews {
