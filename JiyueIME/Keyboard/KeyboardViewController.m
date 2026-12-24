@@ -30,7 +30,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMECandidateSourceHandwriting
 };
 
-@interface KeyboardViewController ()
+@interface KeyboardViewController () <UIGestureRecognizerDelegate>
 @property (nonatomic, assign) IMEKeyboardMode mode;
 @property (nonatomic, assign) IMECandidateSource candidateSource;
 @property (nonatomic, copy) NSString *composing;
@@ -66,6 +66,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) BOOL layingOut;
 @property (nonatomic, assign) BOOL viewWillAppearCalled;
 @property (nonatomic, assign) CGSize lastLayoutSize;
+@property (nonatomic, assign) CGFloat panStartHeight;
+@property (nonatomic, assign) BOOL panActive;
+@property (nonatomic, strong) NSMutableString *recentChinese;
+@property (nonatomic, strong) NSMutableString *recentPinyin;
+@property (nonatomic, strong) NSDate *recentCommitTime;
 @end
 
 @implementation KeyboardViewController
@@ -136,6 +141,19 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
     [self.view addSubview:self.topScroll];
+    // 顶栏上下滑动调整键盘高度，双击恢复默认高度
+    UIPanGestureRecognizer *heightPan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(handleHeightPan:)];
+    heightPan.delegate = self;
+    heightPan.cancelsTouchesInView = NO;
+    [self.topScroll addGestureRecognizer:heightPan];
+    UITapGestureRecognizer *heightReset = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                                  action:@selector(resetKeyboardHeight)];
+    heightReset.numberOfTapsRequired = 2;
+    [self.topScroll addGestureRecognizer:heightReset];
+    self.recentChinese = [NSMutableString string];
+    self.recentPinyin = [NSMutableString string];
+    self.recentCommitTime = [NSDate date];
 
     self.candidateScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.candidateScroll.showsHorizontalScrollIndicator = NO;
@@ -276,10 +294,84 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     BOOL compact = devShort < 370.0;
     BOOL wide = devShort > 430.0;
     BOOL tablet = devShort >= 600.0;
-    if (tablet) return landscape ? 240.0 : 310.0;
-    if (compact) return landscape ? 190.0 : 256.0;
-    if (wide) return landscape ? 210.0 : 300.0;
-    return landscape ? 200.0 : 286.0;
+    CGFloat base;
+    if (tablet) base = landscape ? 240.0 : 310.0;
+    else if (compact) base = landscape ? 190.0 : 256.0;
+    else if (wide) base = landscape ? 210.0 : 300.0;
+    else base = landscape ? 200.0 : 286.0;
+    return MAX(180.0, MIN(520.0, base + [IMEStore shared].keyboardHeightOffset));
+}
+
+#pragma mark - 自定义高度（顶栏上下滑）
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (![gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) return YES;
+    UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
+    CGPoint v = [pan velocityInView:self.view];
+    return fabs(v.y) > fabs(v.x) * 1.3 && fabs(v.y) > 60.0;
+}
+
+- (void)handleHeightPan:(UIPanGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        self.panStartHeight = self.heightConstraint.constant;
+        self.panActive = YES;
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateChanged) {
+        CGFloat dy = [g translationInView:self.view].y;
+        CGFloat base = [self desiredKeyboardHeight] - [IMEStore shared].keyboardHeightOffset;
+        CGFloat newH = MIN(base + 160.0, MAX(MAX(180.0, base - 70.0), self.panStartHeight - dy));
+        [IMEStore shared].keyboardHeightOffset = newH - base;
+        if (self.heightConstraint) self.heightConstraint.constant = newH;
+        [self showHeightHUD:newH];
+        [self.view setNeedsLayout];
+        return;
+    }
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        [[IMEStore shared] flush];
+        [self hideHeightHUD];
+        self.panActive = NO;
+    }
+}
+
+- (void)resetKeyboardHeight {
+    [IMEStore shared].keyboardHeightOffset = 0;
+    if (self.heightConstraint) self.heightConstraint.constant = [self desiredKeyboardHeight];
+    [self showHeightHUD:self.heightConstraint.constant];
+    [self.view setNeedsLayout];
+    [[IMEStore shared] flush];
+}
+
+- (void)showHeightHUD:(CGFloat)h {
+    UILabel *hud = (UILabel *)[self.view viewWithTag:1999];
+    if (!hud) {
+        hud = [[UILabel alloc] initWithFrame:CGRectZero];
+        hud.tag = 1999;
+        hud.font = [UIFont boldSystemFontOfSize:15];
+        hud.textColor = [UIColor whiteColor];
+        hud.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
+        hud.layer.cornerRadius = 10;
+        hud.textAlignment = NSTextAlignmentCenter;
+        [self.view addSubview:hud];
+    }
+    hud.text = [NSString stringWithFormat:@"键盘高度 %.0f pt", h];
+    hud.frame = CGRectMake((self.view.bounds.size.width - 160) / 2, 6, 160, 30);
+    hud.hidden = NO;
+}
+
+- (void)hideHeightHUD {
+    UILabel *hud = (UILabel *)[self.view viewWithTag:1999];
+    hud.hidden = YES;
+}
+
+#pragma mark - 单手模式（顶栏「单手」按钮循环切换）
+
+- (void)cycleHandMode {
+    IMEStore *st = [IMEStore shared];
+    st.handMode = (st.handMode + 1) % 3;
+    [st flush];
+    [self layoutAll];
+    [self rebuildModeBar];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -328,8 +420,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
             self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
         }
-        self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
-        CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
+        NSInteger hand = [IMEStore shared].handMode;
+        CGFloat handInset = (hand == 1 || hand == 2) ? MIN(64.0, W * 0.16) : 0.0;
+        CGFloat panelX = (hand == 2) ? handInset : 0.0;
+        CGFloat panelW = MAX(160.0, W - handInset);
+        self.sidePad = tablet ? MAX(24.0, (panelW - 560.0) / 2.0) : 0.0;
+        CGFloat innerW = MAX(120.0, panelW - 2.0 * self.sidePad);
 
         // 键面高度锁死在目标值，不要任何灰色过渡条，
         // 系统容器给虚高时整体贴底，键面绝不跟着膨胀
@@ -345,14 +441,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         CGFloat y4 = y3 + self.modeBarHeight;
         CGFloat ky = y4 + (self.skinPickerOpen ? kSkinStripHeight : 0);
 
-        self.panelBg.frame = CGRectMake(0, bodyY, W, bodyH);
-        self.topScroll.frame = CGRectMake(self.sidePad, bodyY, innerW, self.topBarHeight);
-        self.candidateScroll.frame = CGRectMake(self.sidePad, bodyY + y1, innerW, self.candidateHeight);
-        [self.view viewWithTag:991].frame = CGRectMake(self.sidePad, bodyY + y2, innerW, 1.0);
-        self.modeBar.frame = CGRectMake(self.sidePad, bodyY + y3, innerW, self.modeBarHeight);
-        self.keysContainer.frame = CGRectMake(self.sidePad, bodyY + ky, innerW, MAX(40.0, bodyH - ky));
-        self.skinStrip.frame = CGRectMake(self.sidePad, bodyY + y4, innerW, kSkinStripHeight);
+        self.panelBg.frame = CGRectMake(panelX, bodyY, panelW, bodyH);
+        self.topScroll.frame = CGRectMake(panelX + self.sidePad, bodyY, innerW, self.topBarHeight);
+        self.candidateScroll.frame = CGRectMake(panelX + self.sidePad, bodyY + y1, innerW, self.candidateHeight);
+        [self.view viewWithTag:991].frame = CGRectMake(panelX + self.sidePad, bodyY + y2, innerW, 1.0);
+        self.modeBar.frame = CGRectMake(panelX + self.sidePad, bodyY + y3, innerW, self.modeBarHeight);
+        self.keysContainer.frame = CGRectMake(panelX + self.sidePad, bodyY + ky, innerW, MAX(40.0, bodyH - ky));
+        self.skinStrip.frame = CGRectMake(panelX + self.sidePad, bodyY + y4, innerW, kSkinStripHeight);
         self.skinStrip.hidden = !self.skinPickerOpen;
+
+        UILabel *dragHint = (UILabel *)[self.view viewWithTag:1998];
+        if (!dragHint) {
+            dragHint = [[UILabel alloc] initWithFrame:CGRectZero];
+            dragHint.tag = 1998;
+            dragHint.text = @"↕ 上下滑调高度";
+            dragHint.font = [UIFont systemFontOfSize:10];
+            dragHint.textColor = [UIColor colorWithRed:0.55 green:0.58 blue:0.63 alpha:1.0];
+            dragHint.userInteractionEnabled = NO;
+            [self.view addSubview:dragHint];
+        }
+        dragHint.frame = CGRectMake(panelX + panelW - 92, bodyY, 88, self.topBarHeight);
 
         CGSize nowSize = self.view.bounds.size;
         if (!CGSizeEqualToSize(self.lastLayoutSize, nowSize)) {
@@ -430,21 +538,24 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)rebuildModeBar {
     for (UIView *v in self.modeBar.subviews) [v removeFromSuperview];
-    NSArray *titles = @[@"九键", @"26键", @"英文", @"手写", @"语音", @"符号", @"皮肤"];
+    NSInteger hand = [IMEStore shared].handMode;
+    NSString *handTitle = hand == 1 ? @"左手" : (hand == 2 ? @"右手" : @"单手");
+    NSArray *titles = @[@"九键", @"26键", @"英文", @"手写", @"语音", @"符号", @"皮肤", handTitle];
     NSArray<NSNumber *> *modes = @[
         @(IMEKeyboardModeChinese9), @(IMEKeyboardModeChinese26), @(IMEKeyboardModeEnglish26),
-        @(IMEKeyboardModeHandwriting), @(IMEKeyboardModeVoice), @(IMEKeyboardModeSymbols), @(-1)
+        @(IMEKeyboardModeHandwriting), @(IMEKeyboardModeVoice), @(IMEKeyboardModeSymbols), @(-1), @(-2)
     ];
     CGFloat W = self.modeBar.bounds.size.width;
     if (W <= 0) return;
     IMESkin *sk = [IMESkin shared];
     CGFloat gap = W < 370 ? 2 : 4;
     CGFloat side = W < 370 ? 3 : 6;
-    CGFloat bw = (W - 2 * side - 6 * gap) / 7.0;
+    CGFloat bw = (W - 2 * side - 7 * gap) / 8.0;
     for (NSInteger i = 0; i < titles.count; i++) {
         NSInteger m = modes[i].integerValue;
-        BOOL active = (m == -1) ? self.skinPickerOpen
-            : (self.mode == m) || (m == IMEKeyboardModeSymbols && self.mode == IMEKeyboardModeNumbers);
+        BOOL active = (m == -2) ? (hand != 0)
+            : ((m == -1) ? self.skinPickerOpen
+               : (self.mode == m) || (m == IMEKeyboardModeSymbols && self.mode == IMEKeyboardModeNumbers));
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
         b.frame = CGRectMake(side + i * (bw + gap), 2, bw, self.modeBarHeight - 4);
         [b setTitle:titles[i] forState:UIControlStateNormal];
@@ -460,6 +571,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)tapMode:(UIButton *)sender {
     NSInteger idx = sender.tag - 3000;
+    if (idx == 7) {
+        [self cycleHandMode];
+        return;
+    }
     if (idx == 6) {
         self.skinPickerOpen = !self.skinPickerOpen;
         [self layoutAll];
@@ -778,6 +893,32 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
+- (void)resetRecentSentence {
+    [self.recentChinese setString:@""];
+    [self.recentPinyin setString:@""];
+    self.recentCommitTime = [NSDate date];
+}
+
+/* 连续上屏的中文自动记为整句：用户下次打同样拼音/九键数字时整句直接置顶 */
+- (void)recordRecentSentenceWithWord:(NSString *)word pinyin:(NSString *)py {
+    if (word.length == 0) return;
+    if (self.recentCommitTime.timeIntervalSinceNow < -12.0) [self resetRecentSentence];
+    [self.recentChinese appendString:word];
+    if (py.length) [self.recentPinyin appendString:py];
+    self.recentCommitTime = [NSDate date];
+    if (self.recentChinese.length >= 2) {
+        NSString *flat = nil, *t9 = nil;
+        [[IMEEngine shared] sentencePinyinForChinese:self.recentChinese pinyin:&flat t9:&t9];
+        if (flat.length >= 2 && t9.length >= 2) {
+            [[IMEEngine shared] learnSentence:[self.recentChinese copy] pinyin:flat t9:t9];
+        }
+    }
+    if (self.recentChinese.length > 30) {
+        [self.recentChinese deleteCharactersInRange:NSMakeRange(0, self.recentChinese.length - 24)];
+        [self.recentPinyin setString:@""];
+    }
+}
+
 - (void)commitCandidate:(NSString *)word {
     NSString *input = self.composing;
     if (self.mode == IMEKeyboardModeChinese9 && self.candidateSource == IMECandidateSourcePinyin) {
@@ -788,6 +929,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self.textDocumentProxy insertText:word];
     [[IMEEngine shared] learnSelection:word forInput:input];
     if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+    [self recordRecentSentenceWithWord:word pinyin:input];
     [[IMEStore shared] flush];
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
@@ -799,6 +941,12 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)commitText:(NSString *)text {
     if (text.length == 0) return;
     [self.textDocumentProxy insertText:text];
+    unichar c = [text characterAtIndex:0];
+    if ((c >= 0x4E00 && c <= 0x9FFF)) {
+        [self recordRecentSentenceWithWord:text pinyin:nil];
+    } else {
+        [self resetRecentSentence];
+    }
     [self reloadPredictions];
 }
 
@@ -1121,6 +1269,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             [self.textDocumentProxy insertText:@" "];
             self.composing = @"";
             self.abcSelectMode = NO;
+            [self resetRecentSentence];
             [self reloadCandidates];
             [self reloadPredictions];
         }
@@ -1133,6 +1282,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             [self.textDocumentProxy insertText:@"\n"];
             self.composing = @"";
             self.abcSelectMode = NO;
+            [self resetRecentSentence];
             [self reloadCandidates];
             [self reloadPredictions];
         }
@@ -1191,6 +1341,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols) {
         [self.textDocumentProxy insertText:t];
+        [self resetRecentSentence];
         [self reloadPredictions];
         return;
     }
@@ -1232,6 +1383,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         [self reloadPredictions];
     } else {
         [self.textDocumentProxy deleteBackward];
+        [self resetRecentSentence];
         [self reloadPredictions];
     }
 }
@@ -1239,6 +1391,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 - (void)clearComposing {
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;
+    [self resetRecentSentence];
     [self reloadCandidates];
     [self reloadPredictions];
 }

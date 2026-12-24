@@ -16,14 +16,26 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger seq;
 @end
 
+@interface IMESentenceMemory : NSObject
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, copy) NSString *pinyin;
+@property (nonatomic, copy) NSString *t9;
+@property (nonatomic, assign) NSInteger hits;
+@property (nonatomic, assign) NSInteger seq;
+@end
+
 @interface IMEStore : NSObject
 + (instancetype)shared;
 @property (nonatomic, readonly) NSInteger sequence;
 @property (nonatomic, assign) NSInteger skinIndex;
+@property (nonatomic, assign) CGFloat keyboardHeightOffset;
+@property (nonatomic, assign) NSInteger handMode; // 0=全宽 1=左手 2=右手
 - (void)recordWord:(NSString *)word pinyin:(NSString *)pinyin;
 - (void)recordPair:(NSString *)prev next:(NSString *)next;
+- (void)recordSentence:(NSString *)text pinyin:(NSString *)pinyin t9:(NSString *)t9;
 - (NSArray<IMEWordMemory *> *)allWords;
 - (NSArray<IMEPairMemory *> *)allPairs;
+- (NSArray<IMESentenceMemory *> *)allSentences;
 - (void)clearAll;
 - (void)flush;
 - (NSString *)storagePath;

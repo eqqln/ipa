@@ -1,4 +1,5 @@
 #import "IMEStore.h"
+#include <math.h>
 
 static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 
@@ -8,9 +9,15 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 @implementation IMEPairMemory
 @end
 
+@implementation IMESentenceMemory
+@end
+
 @interface IMEStore ()
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IMEWordMemory *> *words;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IMEPairMemory *> *pairs;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, IMESentenceMemory *> *sentences;
+@property (nonatomic, assign) CGFloat keyboardHeightOffset;
+@property (nonatomic, assign) NSInteger handMode;
 @property (nonatomic, assign) NSInteger sequence;
 @property (nonatomic, strong) NSURL *storageURL;
 @property (nonatomic, assign) BOOL usesAppGroup;
@@ -35,6 +42,9 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         _lock = [NSObject new];
         _words = [NSMutableDictionary dictionary];
         _pairs = [NSMutableDictionary dictionary];
+        _sentences = [NSMutableDictionary dictionary];
+        _keyboardHeightOffset = 0;
+        _handMode = 0;
         _sequence = 0;
         [self resolveStorage];
         [self load];
@@ -100,6 +110,24 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     if (![root isKindOfClass:[NSDictionary class]]) return;
     self.sequence = [root[@"seq"] respondsToSelector:@selector(integerValue)] ? [root[@"seq"] integerValue] : 0;
     self.skinIndex = [root[@"skin"] respondsToSelector:@selector(integerValue)] ? [root[@"skin"] integerValue] : 0;
+    self.keyboardHeightOffset = [root[@"kbOffset"] respondsToSelector:@selector(doubleValue)] ? [root[@"kbOffset"] doubleValue] : 0.0;
+    self.handMode = [root[@"hand"] respondsToSelector:@selector(integerValue)] ? [root[@"hand"] integerValue] : 0;
+    NSArray *ss = root[@"sentences"];
+    if ([ss isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *d in ss) {
+            if (![d isKindOfClass:[NSDictionary class]]) continue;
+            NSString *t = d[@"t"];
+            if (![t isKindOfClass:[NSString class]] || t.length == 0) continue;
+            IMESentenceMemory *rec = [IMESentenceMemory new];
+            rec.text = t;
+            rec.pinyin = [d[@"p"] isKindOfClass:[NSString class]] ? d[@"p"] : @"";
+            rec.t9 = [d[@"s9"] isKindOfClass:[NSString class]] ? d[@"s9"] : @"";
+            rec.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+            rec.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : 0;
+            self.sentences[t] = rec;
+            if (rec.seq > self.sequence) self.sequence = rec.seq;
+        }
+    }
     NSArray *ws = root[@"words"];
     if ([ws isKindOfClass:[NSArray class]]) {
         for (NSDictionary *d in ws) {
@@ -157,7 +185,14 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         for (IMEPairMemory *r in self.pairs.allValues) {
             [ps addObject:@{@"p": r.prev, @"n": r.next, @"h": @(r.hits), @"s": @(r.seq)}];
         }
-        NSDictionary *root = @{@"v": @3, @"seq": @(self.sequence), @"skin": @(self.skinIndex), @"words": ws, @"pairs": ps};
+        NSMutableArray *ss = [NSMutableArray arrayWithCapacity:self.sentences.count];
+        for (IMESentenceMemory *r in self.sentences.allValues) {
+            [ss addObject:@{@"t": r.text, @"p": r.pinyin ?: @"", @"s9": r.t9 ?: @"",
+                            @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        NSDictionary *root = @{@"v": @5, @"seq": @(self.sequence), @"skin": @(self.skinIndex),
+                               @"kbOffset": @(self.keyboardHeightOffset), @"hand": @(self.handMode),
+                               @"words": ws, @"pairs": ps, @"sentences": ss};
         if (!self.storageURL) return;
         NSError *err = nil;
         NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
@@ -201,6 +236,52 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     }
 }
 
+- (void)setKeyboardHeightOffset:(CGFloat)keyboardHeightOffset {
+    CGFloat clamped = MAX(-70.0, MIN(160.0, keyboardHeightOffset));
+    @synchronized (self.lock) {
+        if (fabs(_keyboardHeightOffset - clamped) < 0.5) return;
+        _keyboardHeightOffset = clamped;
+        [self saveSoon];
+    }
+}
+
+- (void)setHandMode:(NSInteger)handMode {
+    NSInteger clamped = MAX(0, MIN(2, handMode));
+    @synchronized (self.lock) {
+        if (_handMode == clamped) return;
+        _handMode = clamped;
+        [self saveSoon];
+    }
+}
+
+- (void)recordSentence:(NSString *)text pinyin:(NSString *)pinyin t9:(NSString *)t9 {
+    if (text.length < 2) return;
+    @synchronized (self.lock) {
+        self.sequence += 1;
+        IMESentenceMemory *rec = self.sentences[text];
+        if (!rec) {
+            rec = [IMESentenceMemory new];
+            rec.text = text;
+            rec.hits = 0;
+            self.sentences[text] = rec;
+        }
+        rec.pinyin = pinyin ?: rec.pinyin ?: @"";
+        rec.t9 = t9 ?: rec.t9 ?: @"";
+        rec.hits += 1;
+        rec.seq = self.sequence;
+        [self saveSoon];
+    }
+}
+
+- (NSArray<IMESentenceMemory *> *)allSentences {
+    @synchronized (self.lock) {
+        return [self.sentences.allValues sortedArrayUsingComparator:^NSComparisonResult(IMESentenceMemory *a, IMESentenceMemory *b) {
+            if (b.seq != a.seq) return b.seq > a.seq ? NSOrderedAscending : NSOrderedDescending;
+            return [a.text compare:b.text];
+        }];
+    }
+}
+
 - (NSArray<IMEWordMemory *> *)allWords {
     @synchronized (self.lock) {
         return [self.words.allValues sortedArrayUsingComparator:^NSComparisonResult(IMEWordMemory *a, IMEWordMemory *b) {
@@ -223,6 +304,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     @synchronized (self.lock) {
         [self.words removeAllObjects];
         [self.pairs removeAllObjects];
+        [self.sentences removeAllObjects];
         self.sequence = 0;
         [self flush];
     }
@@ -238,7 +320,13 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         for (IMEPairMemory *r in self.pairs.allValues) {
             [ps addObject:@{@"p": r.prev, @"n": r.next, @"h": @(r.hits), @"s": @(r.seq)}];
         }
-        return @{@"v": @2, @"seq": @(self.sequence), @"words": ws, @"pairs": ps};
+        NSMutableArray *ss = [NSMutableArray array];
+        for (IMESentenceMemory *r in self.sentences.allValues) {
+            [ss addObject:@{@"t": r.text, @"p": r.pinyin ?: @"", @"s9": r.t9 ?: @"",
+                            @"h": @(r.hits), @"s": @(r.seq)}];
+        }
+        return @{@"v": @4, @"seq": @(self.sequence), @"kbOffset": @(self.keyboardHeightOffset),
+                 @"hand": @(self.handMode), @"words": ws, @"pairs": ps, @"sentences": ss};
     }
 }
 
@@ -246,6 +334,26 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     if (![dict isKindOfClass:[NSDictionary class]]) return NO;
     @synchronized (self.lock) {
         NSInteger seq = [dict[@"seq"] respondsToSelector:@selector(integerValue)] ? [dict[@"seq"] integerValue] : 0;
+        if ([dict[@"kbOffset"] respondsToSelector:@selector(doubleValue)]) {
+            self.keyboardHeightOffset = [dict[@"kbOffset"] doubleValue];
+        }
+        if ([dict[@"hand"] respondsToSelector:@selector(integerValue)]) {
+            self.handMode = [dict[@"hand"] integerValue];
+        }
+        NSArray *ss = dict[@"sentences"];
+        if ([ss isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *d in ss) {
+                NSString *t = d[@"t"];
+                if (![t isKindOfClass:[NSString class]] || t.length == 0) continue;
+                IMESentenceMemory *r = self.sentences[t] ?: [IMESentenceMemory new];
+                r.text = t;
+                r.pinyin = [d[@"p"] isKindOfClass:[NSString class]] ? d[@"p"] : @"";
+                r.t9 = [d[@"s9"] isKindOfClass:[NSString class]] ? d[@"s9"] : @"";
+                r.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
+                r.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : seq;
+                self.sentences[t] = r;
+            }
+        }
         NSArray *ws = dict[@"words"];
         if ([ws isKindOfClass:[NSArray class]]) {
             for (NSDictionary *d in ws) {

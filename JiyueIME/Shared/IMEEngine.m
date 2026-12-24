@@ -1,6 +1,7 @@
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMELexiconData.h"
+#import "IMEPhraseData.h"
 #import "IMEBigramData.h"
 #include <string.h>
 #include <math.h>
@@ -104,13 +105,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 
 - (void)buildIndex {
     int n = kIMELexiconCount;
-    _builtin = (IMEBuiltinItem *)calloc((size_t)n, sizeof(IMEBuiltinItem));
-    _builtinCount = n;
-    _wordPinyin = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)n];
+    int pCount = kIMEPhraseCount;
+    _builtin = (IMEBuiltinItem *)calloc((size_t)(n + pCount), sizeof(IMEBuiltinItem));
+    _builtinCount = n + pCount;
+    _wordPinyin = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)_builtinCount];
 
-    for (int i = 0; i < n; i++) {
-        const char *py = kIMELexicon[i].pinyin;
-        const char *word = kIMELexicon[i].word;
+    for (int i = 0; i < _builtinCount; i++) {
+        const char *py = (i < n) ? kIMELexicon[i].pinyin : kIMEPhrases[i - n].pinyin;
+        const char *word = (i < n) ? kIMELexicon[i].word : kIMEPhrases[i - n].word;
         const char *p = py;
         size_t fullLen = strlen(py);
         char *full = (char *)malloc(fullLen + 1);
@@ -137,7 +139,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         _builtin[i].initials = initials;
         _builtin[i].t9 = t9;
         _builtin[i].word = word;
-        _builtin[i].freq = kIMELexicon[i].freq;
+        _builtin[i].freq = (i < n) ? kIMELexicon[i].freq : kIMEPhrases[i - n].freq;
         _builtin[i].syllables = syl;
         NSString *wStr = [NSString stringWithUTF8String:word];
         NSString *pyStr = [NSString stringWithUTF8String:py];
@@ -199,6 +201,19 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     BOOL t9Mode = (inC[0] >= '0' && inC[0] <= '9');
 
     NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:48];
+
+    // 0) 个人整句记忆：用户打过的整句话，下次同样拼音/九键数字直接置顶
+    for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
+        NSString *key = t9Mode ? rec.t9 : rec.pinyin;
+        const char *keyC = key.UTF8String;
+        if (!keyC || strlen(keyC) == 0) continue;
+        int level = imeMatchLevel(keyC, "", inC);
+        if (level == 0) continue;
+        double score = 3000000000.0 + (double)rec.seq
+                     + (double)MIN(rec.hits, 100) * 0.01
+                     + (level == 3 ? 1000000.0 : 0.0);
+        [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0)}];
+    }
 
     // 1) 个人选词记忆：只要命中输入，一律排到内置词之前，最近选的排最前
     for (IMEWordMemory *rec in [IMEStore shared].allWords) {
@@ -403,6 +418,31 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     [[IMEStore shared] recordPair:ctx next:next];
 }
 
+- (void)sentencePinyinForChinese:(NSString *)text pinyin:(NSString **)pinyin t9:(NSString **)t9 {
+    NSMutableString *flat = [NSMutableString string];
+    for (NSInteger i = 0; i < text.length; i++) {
+        NSString *ch = [text substringWithRange:NSMakeRange(i, 1)];
+        NSString *py = [self pinyinForWord:ch];
+        if (py.length == 0) continue;
+        [flat appendString:[py stringByReplacingOccurrencesOfString:@"'" withString:@""]];
+    }
+    NSString *pyOut = [flat copy];
+    NSString *t9Out = imeT9OfPinyin(pyOut);
+    if (pinyin) *pinyin = pyOut;
+    if (t9) *t9 = t9Out;
+}
+
+- (void)learnSentence:(NSString *)text pinyin:(NSString *)pinyin t9:(NSString *)t9 {
+    if (text.length < 2) return;
+    NSString *py = pinyin;
+    NSString *t9str = t9;
+    if (py.length == 0 || t9str.length == 0) {
+        [self sentencePinyinForChinese:text pinyin:&py t9:&t9str];
+    }
+    if (py.length == 0 || t9str.length == 0) return;
+    [[IMEStore shared] recordSentence:text pinyin:py t9:t9str];
+}
+
 - (NSDictionary *)stats {
     IMEStore *st = [IMEStore shared];
     return @{
@@ -410,6 +450,8 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         @"builtinBigrams": @(self.bigramCount),
         @"personalWords": @(st.allWords.count),
         @"personalPairs": @(st.allPairs.count),
+        @"personalSentences": @(st.allSentences.count),
+        @"kbOffset": @(st.keyboardHeightOffset),
         @"appGroup": @(st.usesAppGroup),
         @"storagePath": st.storagePath
     };
