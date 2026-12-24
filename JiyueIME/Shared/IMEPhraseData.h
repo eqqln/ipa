@@ -5,6 +5,12 @@
 typedef struct { const char *pinyin; const char *word; int freq; } IMEPhraseEntry;
 
 static const IMEPhraseEntry kIMEPhrases[] = {
+  {"gan'ma'ne", "干吗呢", 990000},
+  {"gan'ma", "干吗", 980000},
+  {"gan'ma'ne", "干嘛呢", 970000},
+  {"ni'hao'chi'fan'le'ma", "你好，吃饭了吗", 960000},
+  {"ni'gan'ma'ne", "你干吗呢", 950000},
+  {"zai'gan'ma'ne", "在干吗呢", 940000},
   {"wo'xiang'ni'le", "我想你了", 950000},
   {"wo'xiang'ni", "我想你", 940000},
   {"ni'zai'gan'ma", "你在干嘛", 930000},

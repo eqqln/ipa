@@ -76,6 +76,12 @@ static int imeMatchLevel(const char *candidate, const char *initials, const char
     return 0;
 }
 
+static inline int imeUTF8CharCount(const char *s) {
+    int len = 0;
+    for (const char *p = s; *p; p++) if (((unsigned char)*p & 0xC0) != 0x80) len++;
+    return len;
+}
+
 static int imeMatchT9Level(const char *t9, const char *input) {
     size_t inLen = strlen(input);
     if (inLen == 0) return 0;
@@ -357,20 +363,45 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     if (n == 0) return @[];
     NSMutableArray<NSMutableArray<NSNumber *> *> *matches = [NSMutableArray arrayWithCapacity:n];
     for (size_t pos = 0; pos < n; pos++) {
-        NSMutableArray<NSNumber *> *m = [NSMutableArray array];
+        // 单字与多字词分开留名额：否则「好/那/哦/鄂」这类超高词频单字会把「干吗」挤出候选
+        NSMutableArray<NSNumber *> *singles = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *multis = [NSMutableArray array];
         for (int i = 0; i < self.builtinCount; i++) {
             const char *key = t9Mode ? self.builtin[i].t9 : self.builtin[i].full;
             size_t kl = strlen(key);
             if (kl == 0 || pos + kl > n) continue;
-            if (memcmp(inC + pos, key, kl) == 0) [m addObject:@(i)];
+            if (memcmp(inC + pos, key, kl) != 0) continue;
+            NSString *w = [NSString stringWithUTF8String:self.builtin[i].word];
+            if (w.length <= 1) [singles addObject:@(i)];
+            else [multis addObject:@(i)];
         }
-        [m sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        NSComparator byFreq = ^NSComparisonResult(NSNumber *a, NSNumber *b) {
             int fa = self.builtin[a.intValue].freq, fb = self.builtin[b.intValue].freq;
             if (fa > fb) return NSOrderedAscending;
             if (fa < fb) return NSOrderedDescending;
             return NSOrderedSame;
+        };
+        [singles sortUsingComparator:byFreq];
+        [multis sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            IMEBuiltinItem ia = self.builtin[a.intValue], ib = self.builtin[b.intValue];
+            double sa = (double)ia.freq * (1.0 + 0.4 * (double)(imeUTF8CharCount(ia.word) - 1));
+            double sb = (double)ib.freq * (1.0 + 0.4 * (double)(imeUTF8CharCount(ib.word) - 1));
+            if (sa > sb) return NSOrderedAscending;
+            if (sa < sb) return NSOrderedDescending;
+            return NSOrderedSame;
         }];
-        if (m.count > 16) [m removeObjectsInRange:NSMakeRange(16, m.count - 16)];
+        if (singles.count > 10) [singles removeObjectsInRange:NSMakeRange(10, singles.count - 10)];
+        if (multis.count > 14) [multis removeObjectsInRange:NSMakeRange(14, multis.count - 14)];
+        NSMutableArray<NSNumber *> *m = [NSMutableArray arrayWithArray:multis];
+        [m addObjectsFromArray:singles];
+        [m sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            IMEBuiltinItem ia = self.builtin[a.intValue], ib = self.builtin[b.intValue];
+            double sa = (double)ia.freq * (imeUTF8CharCount(ia.word) > 1 ? 3.0 : 1.0);
+            double sb = (double)ib.freq * (imeUTF8CharCount(ib.word) > 1 ? 3.0 : 1.0);
+            if (sa > sb) return NSOrderedAscending;
+            if (sa < sb) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
         [matches addObject:m];
     }
     NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
@@ -380,7 +411,7 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     dfs = ^(size_t pos, NSMutableString *cur, double score, NSInteger segs) {
         IMEEngine *ss = ws;
         if (!ss) return;
-        if (visited > 6000 || found.count > 80) return;
+        if (visited > 12000 || found.count > 120) return;
         visited++;
         if (pos >= n) {
             if (cur.length > 0) [found addObject:@{@"w": [cur copy], @"s": @(score)}];
@@ -394,9 +425,11 @@ static int imeMatchT9Level(const char *t9, const char *input) {
             if (kl == 0) continue;
             NSString *part = [NSString stringWithUTF8String:it.word];
             if (part.length == 0) continue;
+            // 多字词加分、碎单字扣分，避免「好那哦鄂」这类逐字乱拼盖过「干吗呢」
+            double add = log((double)it.freq + 1.0) + (part.length >= 2 ? 10.0 + (double)part.length * 2.0 : -8.0);
             NSUInteger oldLen = cur.length;
             [cur appendString:part];
-            dfs(pos + kl, cur, score + log((double)it.freq + 1.0) + 2.5, segs + 1);
+            dfs(pos + kl, cur, score + add, segs + 1);
             [cur deleteCharactersInRange:NSMakeRange(oldLen, cur.length - oldLen)];
         }
     };

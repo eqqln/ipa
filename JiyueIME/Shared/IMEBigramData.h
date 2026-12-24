@@ -4950,6 +4950,10 @@ static const IMEBigramEntry kIMEBigrams[] = {
   {"好久不见", "最近好吗", 9200},
   {"生日快乐", "谢谢你", 9400},
   {"我今天很开心", "我也是", 9000},
+  {"吃饭了吗", "干吗呢", 9900},
+  {"你好吃饭了吗", "干吗呢", 9800},
+  {"吗", "干吗呢", 9500},
+  {"吗", "干嘛呢", 9000},
 };
 static const int kIMEBigramCount = (int)(sizeof(kIMEBigrams) / sizeof(kIMEBigrams[0]));
 
