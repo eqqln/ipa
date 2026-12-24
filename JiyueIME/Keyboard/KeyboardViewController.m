@@ -106,8 +106,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
     self.view.clipsToBounds = YES;
-    self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self syncHeightConstraint];
+    // iOS 26 高度协商：viewDidLoad 只挂一次 750 约束，之后布局过程不碰它，避免打断系统收回虚高
+    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
+    self.heightConstraint.priority = (UILayoutPriority)750;
+    self.heightConstraint.active = YES;
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -198,7 +200,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    dispatch_async(dispatch_get_main_queue(), ^{ [self layoutAll]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.heightConstraint) self.heightConstraint.constant = [self desiredKeyboardHeight];
+        [self layoutAll];
+    });
 }
 
 - (void)applySkin {
@@ -222,7 +227,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self rebuildKeys];
 }
 
-#pragma mark - 键盘高度：999 约束收回系统虚高 + 键面铺满真实边界（双保险）
+#pragma mark - 键盘高度：viewDidLoad 一次挂 750 约束，布局期不碰高度
 
 - (BOOL)isLandscapeKeyboard {
     if (@available(iOS 13.0, *)) {
@@ -248,36 +253,14 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     return landscape ? 200.0 : 286.0;
 }
 
-- (void)syncHeightConstraint {
-    CGFloat desired = [self desiredKeyboardHeight];
-    self.preferredContentSize = CGSizeMake(0, desired);
-    if (!self.heightConstraint || self.heightConstraint.firstItem != self.view) {
-        if (self.heightConstraint) self.heightConstraint.active = NO;
-        self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:desired];
-        self.heightConstraint.priority = (UILayoutPriority)999;
-        self.heightConstraint.active = YES;
-    } else if (fabs(self.heightConstraint.constant - desired) > 0.5) {
-        self.heightConstraint.constant = desired;
-    }
-    if (!self.heightConstraint.active) self.heightConstraint.active = YES;
-}
-
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self syncHeightConstraint];
-    [self.view setNeedsUpdateConstraints];
     [self.view setNeedsLayout];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    [self syncHeightConstraint];
     [self layoutAll];
-}
-
-- (void)updateViewConstraints {
-    [super updateViewConstraints];
-    [self syncHeightConstraint];
 }
 
 - (void)layoutAll {
@@ -308,7 +291,6 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         self.sidePad = tablet ? MAX(24.0, (W - 560.0) / 2.0) : 0.0;
         CGFloat innerW = MAX(120.0, W - 2.0 * self.sidePad);
 
-        [self syncHeightConstraint];
         CGFloat H = self.view.bounds.size.height;
         if (H < 100.0) H = [self desiredKeyboardHeight];
         CGFloat oy = 0.0;
