@@ -45,6 +45,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         _customPhrases = [NSMutableArray array];
         _keyboardHeightOffset = 0;
         _handMode = 0;
+        _syllableSelect = YES;
         _sequence = 0;
         [self resolveStorage];
         [self load];
@@ -112,6 +113,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
     self.skinIndex = [root[@"skin"] respondsToSelector:@selector(integerValue)] ? [root[@"skin"] integerValue] : 0;
     self.keyboardHeightOffset = [root[@"kbOffset"] respondsToSelector:@selector(doubleValue)] ? [root[@"kbOffset"] doubleValue] : 0.0;
     self.handMode = [root[@"hand"] respondsToSelector:@selector(integerValue)] ? [root[@"hand"] integerValue] : 0;
+    self.syllableSelect = [root[@"syl"] respondsToSelector:@selector(boolValue)] ? [root[@"syl"] boolValue] : YES;
     NSArray *cp = root[@"customPhrases"];
     if ([cp isKindOfClass:[NSArray class]]) {
         for (id item in cp) {
@@ -200,6 +202,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         }
         NSDictionary *root = @{@"v": @6, @"seq": @(self.sequence), @"skin": @(self.skinIndex),
                                @"kbOffset": @(self.keyboardHeightOffset), @"hand": @(self.handMode),
+                               @"syl": @(self.syllableSelect),
                                @"customPhrases": [self.customPhrases copy],
                                @"words": ws, @"pairs": ps, @"sentences": ss};
         if (!self.storageURL) return;
@@ -357,7 +360,8 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
                             @"h": @(r.hits), @"s": @(r.seq)}];
         }
         return @{@"v": @6, @"seq": @(self.sequence), @"kbOffset": @(self.keyboardHeightOffset),
-                 @"hand": @(self.handMode), @"customPhrases": [self.customPhrases copy],
+                 @"hand": @(self.handMode), @"syl": @(self.syllableSelect),
+                 @"customPhrases": [self.customPhrases copy],
                  @"words": ws, @"pairs": ps, @"sentences": ss};
     }
 }
@@ -371,6 +375,9 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         }
         if ([dict[@"hand"] respondsToSelector:@selector(integerValue)]) {
             self.handMode = [dict[@"hand"] integerValue];
+        }
+        if ([dict[@"syl"] respondsToSelector:@selector(boolValue)]) {
+            self.syllableSelect = [dict[@"syl"] boolValue];
         }
         NSArray *cp = dict[@"customPhrases"];
         if ([cp isKindOfClass:[NSArray class]]) {

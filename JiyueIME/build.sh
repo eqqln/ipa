@@ -53,6 +53,21 @@ EXT_PLIST="$EXT/Info.plist"
 printf 'APPL????' > "$APP/PkgInfo"
 printf 'XPC????' > "$EXT/PkgInfo"
 
+# 装手机桌面 App 图标（1024 主图及全尺寸，干净无「AI 生成」字幕）
+ICON_SRC="$APPDIR/Resources/icons"
+if [ -d "$ICON_SRC" ]; then
+  cp "$ICON_SRC"/*.png "$APP/"
+  /usr/libexec/PlistBuddy -c 'Delete :CFBundleIcons' "$APP_PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIcons dict' "$APP_PLIST"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIcons:CFBundlePrimaryIcon dict' "$APP_PLIST"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName string AppIcon' "$APP_PLIST"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles array' "$APP_PLIST"
+  for base in Icon-20 Icon-29 Icon-40 Icon-60 Icon-76 Icon-83.5; do
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles: string $base" "$APP_PLIST"
+  done
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIcons:CFBundlePrimaryIcon:UIPrerenderedIcon bool false' "$APP_PLIST"
+fi
+
 # 清掉所有 _CodeSignature，交给全能签统一深度重签，避免嵌套签名不一致导致键盘不显示
 find "$APP" -name '_CodeSignature' -type d -prune -exec rm -rf {} +
 find "$APP" -name 'CodeResources' -type f -delete

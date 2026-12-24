@@ -23,6 +23,14 @@ NS_ASSUME_NONNULL_BEGIN
                               t9:(NSString * _Nullable * _Nullable)t9;
 /// 查询某个词的标准拼音（音节分隔）
 - (NSString *)pinyinForWord:(NSString *)word;
+/// 把连续拼音或九键数字按音节切分（如 ni'hao / 64 426）
+- (NSArray<NSString *> *)syllablesForInput:(NSString *)input;
+/// 逐音选字：给出首个音节的全部同音候选，按词频排序
+- (NSArray<NSString *> *)syllableCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
+/// 判断候选字是否只对应输入的首音节（用于逐音上屏后保留剩余拼音）
+- (BOOL)word:(NSString *)word matchesFirstSyllableOfInput:(NSString *)input;
+/// 取某音节键位对应的拼音字母（九键数字串回显用）
+- (NSString *)pinyinForSyllableKey:(NSString *)key t9Mode:(BOOL)t9Mode;
 /// 常用高频短语 + 个人整句记忆（左下角「常用」面板用）
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit;
 /// 取上下文末尾连续中文

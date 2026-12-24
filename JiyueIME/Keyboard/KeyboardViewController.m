@@ -437,7 +437,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             self.candidateHeight = compact ? 42.0 : kCandidateHeight;
             self.modeBarHeight = compact ? 28.0 : kModeBarHeight;
             self.keyGap = compact ? 3.0 : (wide ? 7.0 : 6.0);
-            self.keySide = compact ? 2.0 : (wide ? 6.0 : 4.0);
+            self.keySide = compact ? 2.0 : 3.0;
         }
         NSInteger hand = [IMEStore shared].handMode;
         CGFloat handInset = (hand == 1 || hand == 2) ? MIN(76.0, W * 0.22) : 0.0;
@@ -634,6 +634,17 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
    有候选时显示首选词拼音（如 644 → nihao），无候选时显示按键字母组（如 mno ghi ghi） */
 - (NSString *)composingDisplayText {
     if (self.composing.length == 0) return @"";
+    if (self.candidateSource == IMECandidateSourcePinyin && [IMEStore shared].syllableSelect) {
+        NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+        if (segs.count > 0) {
+            BOOL t9 = (self.mode == IMEKeyboardModeChinese9);
+            NSMutableArray *letters = [NSMutableArray arrayWithCapacity:segs.count];
+            for (NSString *seg in segs) {
+                [letters addObject:[[IMEEngine shared] pinyinForSyllableKey:seg t9Mode:t9]];
+            }
+            return [letters componentsJoinedByString:@" "];
+        }
+    }
     if (self.mode != IMEKeyboardModeChinese9 || self.candidateSource != IMECandidateSourcePinyin) {
         return self.composing;
     }
@@ -750,10 +761,33 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 #pragma mark - 候选栏
 
+- (void)toggleSyllableSelect {
+    IMEStore *st = [IMEStore shared];
+    st.syllableSelect = !st.syllableSelect;
+    [st flush];
+    [self reloadCandidates];
+}
+
 - (void)reloadCandidates {
     self.selectedCandidateIndex = 0;
     if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
-        self.candidates = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
+        if ([IMEStore shared].syllableSelect && self.composing.length >= 2) {
+            // 逐音选字：先给首音节全部同音字/词，再附整词整句候选
+            NSArray<NSString *> *syl = [[IMEEngine shared] syllableCandidatesForInput:self.composing limit:10];
+            NSArray<NSString *> *whole = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
+            NSMutableArray<NSString *> *merged = [NSMutableArray arrayWithCapacity:32];
+            NSMutableSet<NSString *> *seen = [NSMutableSet set];
+            for (NSString *w in syl) {
+                if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
+            }
+            for (NSString *w in whole) {
+                if (w.length && ![seen containsObject:w]) { [seen addObject:w]; [merged addObject:w]; }
+                if (merged.count >= 32) break;
+            }
+            self.candidates = merged;
+        } else {
+            self.candidates = [[IMEEngine shared] candidatesForInput:self.composing context:[self currentContext]];
+        }
     } else if (self.candidateSource == IMECandidateSourceHandwriting) {
         // 由 handwritingChanged 填入
     } else {
@@ -769,6 +803,22 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat h = sv.bounds.size.height;
     CGFloat x = 8;
     IMESkin *sk = [IMESkin shared];
+
+    if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
+        BOOL on = [IMEStore shared].syllableSelect;
+        UIButton *tog = [UIButton buttonWithType:UIButtonTypeCustom];
+        tog.frame = CGRectMake(x, 3, 46, h - 6);
+        [tog setTitle:@"逐音" forState:UIControlStateNormal];
+        [tog setTitleColor:on ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+        tog.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        tog.backgroundColor = on ? sk.accent : [UIColor whiteColor];
+        tog.layer.cornerRadius = 6;
+        tog.layer.borderWidth = on ? 0 : 1;
+        tog.layer.borderColor = [sk.separator CGColor];
+        [tog addTarget:self action:@selector(toggleSyllableSelect) forControlEvents:UIControlEventTouchUpInside];
+        [sv addSubview:tog];
+        x += 50;
+    }
 
     if (self.candidates.count > 0) {
         CGFloat wordFont = h < 42 ? 13.5 : 15.0;
@@ -1312,6 +1362,26 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 
 - (void)commitCandidate:(NSString *)word {
     [self hideExpandedCandidates];
+    // 逐音选字：点单字同音候选时只上屏这一字，剩余拼音留在拼写区继续挑下一个字
+    if ([IMEStore shared].syllableSelect && self.candidateSource == IMECandidateSourcePinyin &&
+        word.length == 1 && [[IMEEngine shared] word:word matchesFirstSyllableOfInput:self.composing]) {
+        NSArray<NSString *> *segs = [[IMEEngine shared] syllablesForInput:self.composing];
+        NSString *first = segs.firstObject ?: self.composing;
+        NSString *ctx = [self currentContext];
+        [self.textDocumentProxy insertText:word];
+        [[IMEEngine shared] learnSelection:word forInput:first];
+        if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
+        [self recordRecentSentenceWithWord:word pinyin:first];
+        [[IMEStore shared] flush];
+        NSMutableString *rest = [self.composing mutableCopy];
+        if (first.length <= rest.length) [rest deleteCharactersInRange:NSMakeRange(0, first.length)];
+        self.composing = rest.length ? [rest copy] : @"";
+        self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
+        self.abcSelectMode = NO;
+        [self reloadCandidates];
+        [self reloadPredictions];
+        return;
+    }
     NSString *input = self.composing;
     if (self.mode == IMEKeyboardModeChinese9 && self.candidateSource == IMECandidateSourcePinyin) {
         NSString *py = [[IMEEngine shared] pinyinForWord:word];
@@ -1567,11 +1637,11 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat gap = self.keyGap, side = self.keySide;
     CGFloat indentPx = indent * ((W - 2 * side) / 10.0);
     CGFloat avail = W - 2 * side - (keys.count - 1) * gap - indentPx;
-    CGFloat unit = avail / (keys.count + 0.25 * (CGFloat)specials.count);
+    CGFloat unit = avail / (keys.count + 0.4 * (CGFloat)specials.count);
     CGFloat x = side + indentPx;
     for (NSInteger i = 0; i < keys.count; i++) {
         BOOL sp = [specials containsObject:@(i)];
-        CGFloat kw = sp ? unit * 1.25 : unit;
+        CGFloat kw = sp ? unit * 1.4 : unit;
         [self makeKey:keys[i] frame:CGRectMake(x, y, kw, rowH) special:sp tag:1000 + i];
         x += kw + gap;
     }
@@ -1581,7 +1651,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     CGFloat W = self.keysContainer.bounds.size.width;
     CGFloat gap = self.keyGap, side = self.keySide;
     CGFloat avail = W - 2 * side - 5 * gap;
-    CGFloat unit = avail / 9.7;
+    // 9.3 个单位正好铺满整行，右侧不留空白，回车与右列功能键齐平贴右
+    CGFloat unit = avail / 9.3;
     CGFloat x = side;
     // 左下角不再放「切换」误触键：短按打开常用短语面板，长按 0.55s 才呼出系统键盘切换列表
     self.nextKeyboardButton = [self makeKey:@"常用" frame:CGRectMake(x, y, unit, rowH) special:YES tag:2001];

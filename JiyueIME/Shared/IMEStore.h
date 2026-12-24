@@ -30,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger skinIndex;
 @property (nonatomic, assign) CGFloat keyboardHeightOffset;
 @property (nonatomic, assign) NSInteger handMode; // 0=全宽 1=左手 2=右手
+@property (nonatomic, assign) BOOL syllableSelect; // 逐音选字：按音节逐个挑同音字
 - (void)recordWord:(NSString *)word pinyin:(NSString *)pinyin;
 - (void)recordPair:(NSString *)prev next:(NSString *)next;
 - (void)recordSentence:(NSString *)text pinyin:(NSString *)pinyin t9:(NSString *)t9;

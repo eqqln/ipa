@@ -11,6 +11,8 @@ typedef struct {
     const char *initials;
     const char *t9;
     const char *word;
+    const char *firstFull;
+    const char *firstT9;
     int freq;
     int syllables;
 } IMEBuiltinItem;
@@ -27,6 +29,10 @@ typedef struct {
 @property (nonatomic, assign) IMEBigramItem *bigrams;
 @property (nonatomic, assign) int bigramCount;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *wordPinyin;
+@property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysFull;
+@property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysT9;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightFull;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightT9;
 @property (nonatomic, strong) NSArray<NSString *> *handwritingChars;
 @end
 
@@ -115,6 +121,10 @@ static int imeMatchT9Level(const char *t9, const char *input) {
     _builtin = (IMEBuiltinItem *)calloc((size_t)(n + pCount), sizeof(IMEBuiltinItem));
     _builtinCount = n + pCount;
     _wordPinyin = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)_builtinCount];
+    _syllableKeysFull = [NSMutableSet setWithCapacity:512];
+    _syllableKeysT9 = [NSMutableSet setWithCapacity:512];
+    _syllableWeightFull = [NSMutableDictionary dictionaryWithCapacity:512];
+    _syllableWeightT9 = [NSMutableDictionary dictionaryWithCapacity:512];
 
     for (int i = 0; i < _builtinCount; i++) {
         const char *py = (i < n) ? kIMELexicon[i].pinyin : kIMEPhrases[i - n].pinyin;
@@ -124,7 +134,11 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         char *full = (char *)malloc(fullLen + 1);
         char *initials = (char *)malloc(fullLen + 1);
         char *t9 = (char *)malloc(fullLen + 1);
+        char *firstFull = (char *)malloc(fullLen + 1);
+        char *firstT9 = (char *)malloc(fullLen + 1);
         int fi = 0, ii = 0, syl = 0;
+        int ffi = 0, fti = 0;
+        int freq = (i < n) ? kIMELexicon[i].freq : kIMEPhrases[i - n].freq;
         while (*p) {
             const char *q = strchr(p, '\'');
             size_t segLen = q ? (size_t)(q - p) : strlen(p);
@@ -134,6 +148,12 @@ static int imeMatchT9Level(const char *t9, const char *input) {
                 fi += (int)segLen;
                 initials[ii++] = p[0];
                 syl++;
+                if (syl == 1) {
+                    memcpy(firstFull + ffi, p, segLen);
+                    ffi += (int)segLen;
+                    for (size_t k = 0; k < segLen; k++) firstT9[fti + (int)k] = imeT9Char(p[k]);
+                    fti += (int)segLen;
+                }
             }
             if (!q) break;
             p = q + 1;
@@ -141,12 +161,26 @@ static int imeMatchT9Level(const char *t9, const char *input) {
         full[fi] = '\0';
         initials[ii] = '\0';
         t9[fi] = '\0';
+        firstFull[ffi] = '\0';
+        firstT9[fti] = '\0';
         _builtin[i].full = full;
         _builtin[i].initials = initials;
         _builtin[i].t9 = t9;
         _builtin[i].word = word;
-        _builtin[i].freq = (i < n) ? kIMELexicon[i].freq : kIMEPhrases[i - n].freq;
+        _builtin[i].firstFull = firstFull;
+        _builtin[i].firstT9 = firstT9;
+        _builtin[i].freq = freq;
         _builtin[i].syllables = syl;
+        if (ffi > 0 && fti > 0) {
+            NSString *fk = [NSString stringWithUTF8String:firstFull];
+            NSString *tk = [NSString stringWithUTF8String:firstT9];
+            [_syllableKeysFull addObject:fk];
+            [_syllableKeysT9 addObject:tk];
+            NSNumber *oldF = _syllableWeightFull[fk];
+            if (!oldF || freq > oldF.intValue) _syllableWeightFull[fk] = @(freq);
+            NSNumber *oldT = _syllableWeightT9[tk];
+            if (!oldT || freq > oldT.intValue) _syllableWeightT9[tk] = @(freq);
+        }
         NSString *wStr = [NSString stringWithUTF8String:word];
         NSString *pyStr = [NSString stringWithUTF8String:py];
         if (wStr && pyStr && _wordPinyin[wStr] == nil) {
@@ -182,6 +216,99 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 
 - (NSString *)pinyinForWord:(NSString *)word {
     return self.wordPinyin[word] ?: @"";
+}
+
+- (NSArray<NSString *> *)syllablesForInput:(NSString *)input {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    NSUInteger len = raw.length;
+    if (len == 0) return @[];
+    BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
+    NSSet<NSString *> *keys = t9Mode ? self.syllableKeysT9 : self.syllableKeysFull;
+    NSDictionary<NSString *, NSNumber *> *weights = t9Mode ? self.syllableWeightT9 : self.syllableWeightFull;
+
+    NSMutableArray<NSNumber *> *best = [NSMutableArray arrayWithCapacity:len + 1];
+    NSMutableArray<NSArray<NSString *> *> *parts = [NSMutableArray arrayWithCapacity:len + 1];
+    for (NSUInteger i = 0; i <= len; i++) {
+        [best addObject:@(-1e18)];
+        [parts addObject:@[]];
+    }
+    best[0] = @0.0;
+    for (NSUInteger pos = 0; pos < len; pos++) {
+        double base = [best[pos] doubleValue];
+        if (base < -1e17) continue;
+        for (NSUInteger L = 1; L <= 6 && pos + L <= len; L++) {
+            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
+            if (![keys containsObject:seg]) continue;
+            double w = (double)weights[seg].intValue;
+            double score = base + log(w + 1.0) + (L >= 2 ? 3.0 : 0.0) - (double)L * 0.05;
+            if (score > [best[pos + L] doubleValue]) {
+                best[pos + L] = @(score);
+                NSMutableArray *np = [parts[pos] mutableCopy];
+                [np addObject:seg];
+                parts[pos + L] = np;
+            }
+        }
+    }
+    NSArray<NSString *> *res = parts[len];
+    return res.count ? res : @[raw];
+}
+
+- (NSArray<NSString *> *)syllableCandidatesForInput:(NSString *)input limit:(NSInteger)limit {
+    NSArray<NSString *> *segs = [self syllablesForInput:input];
+    if (segs.count == 0) return @[];
+    NSString *first = segs[0];
+    BOOL t9Mode = ([first characterAtIndex:0] >= '0' && [first characterAtIndex:0] <= '9');
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:48];
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        const char *k = t9Mode ? it.firstT9 : it.firstFull;
+        if (!k || strcmp(k, first.UTF8String) != 0) continue;
+        NSString *w = [NSString stringWithUTF8String:it.word];
+        if (w.length == 0) continue;
+        double score = log((double)it.freq + 1.0) + (w.length == 1 ? 8.0 : 0.0);
+        [items addObject:@{@"w": w, @"s": @(score)}];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double sa = [a[@"s"] doubleValue], sb = [b[@"s"] doubleValue];
+        if (sa > sb) return NSOrderedAscending;
+        if (sa < sb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *it in items) {
+        NSString *w = it[@"w"];
+        if (!w || [seen containsObject:w]) continue;
+        [seen addObject:w];
+        [out addObject:w];
+        if ((NSInteger)out.count >= limit) break;
+    }
+    return out;
+}
+
+- (BOOL)word:(NSString *)word matchesFirstSyllableOfInput:(NSString *)input {
+    if (word.length != 1) return NO;
+    NSArray<NSString *> *segs = [self syllablesForInput:input];
+    if (segs.count == 0) return NO;
+    NSString *first = segs[0];
+    NSString *py = [self pinyinForWord:word];
+    if (py.length == 0) return NO;
+    NSString *syl = [py componentsSeparatedByString:@"'"][0];
+    BOOL t9Mode = ([first characterAtIndex:0] >= '0' && [first characterAtIndex:0] <= '9');
+    if (t9Mode) return [imeT9OfPinyin(syl) isEqualToString:first];
+    return [syl isEqualToString:first];
+}
+
+- (NSString *)pinyinForSyllableKey:(NSString *)key t9Mode:(BOOL)t9Mode {
+    if (key.length == 0) return @"";
+    for (int i = 0; i < self.builtinCount; i++) {
+        IMEBuiltinItem it = self.builtin[i];
+        const char *k = t9Mode ? it.firstT9 : it.firstFull;
+        if (k && strcmp(k, key.UTF8String) == 0) {
+            return [NSString stringWithUTF8String:it.firstFull];
+        }
+    }
+    return key;
 }
 
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
