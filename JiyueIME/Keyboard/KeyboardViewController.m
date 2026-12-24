@@ -43,6 +43,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, strong) UIView *skinStrip;
 @property (nonatomic, strong) UIView *keysContainer;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *inputViewConstraint;
 @property (nonatomic, strong) UIButton *nextKeyboardButton;
 @property (nonatomic, strong) IMEHandwritingView *handwritingView;
 @property (nonatomic, strong) UILabel *voiceStatusLabel;
@@ -107,8 +108,9 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     self.abcSelectMode = NO;
 
     self.view.backgroundColor = [IMESkin shared].keyboardBg;
-    /* 高度约束不在 viewDidLoad 建：iOS 26 的键盘容器可能把 inputView 与 view 分开，
-     * 统一到 viewWillAppear 之后在 updateViewConstraints 里按 inputView（没有则 view）创建并激活 */
+    self.heightConstraint = [self.view.heightAnchor constraintEqualToConstant:kBaseKeyboardHeight];
+    self.heightConstraint.priority = (UILayoutPriority)999;
+    self.heightConstraint.active = YES;
 
     self.topScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.topScroll.showsHorizontalScrollIndicator = NO;
@@ -240,63 +242,62 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     return landscape ? 204.0 : kBaseKeyboardHeight;
 }
 
+- (void)forceHeightSync {
+    CGFloat desired = [self desiredKeyboardHeight];
+    self.preferredContentSize = CGSizeMake(0, desired);
+    if (self.heightConstraint) {
+        self.heightConstraint.constant = desired;
+        if (!self.heightConstraint.active) self.heightConstraint.active = YES;
+    }
+    UIView *iv = self.inputView;
+    if (iv && iv != self.view) {
+        if (!self.inputViewConstraint) {
+            self.inputViewConstraint = [iv.heightAnchor constraintEqualToConstant:desired];
+            self.inputViewConstraint.priority = (UILayoutPriority)999;
+            self.inputViewConstraint.active = YES;
+        }
+        self.inputViewConstraint.constant = desired;
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.viewWillAppearCalled = YES;
+    [self forceHeightSync];
     [self.view setNeedsUpdateConstraints];
-}
-
-/* iOS 26 键盘容器里真正被系统测量的是 inputView；它与 self.view 可能不是同一个对象 */
-- (UIView *)heightAnchorTarget {
-    UIView *iv = self.inputView;
-    if (iv) return iv;
-    return self.view;
-}
-
-- (void)installHeightConstraintIfNeeded {
-    UIView *target = [self heightAnchorTarget];
-    if (self.heightConstraint && self.heightConstraint.firstItem == target) return;
-    if (self.heightConstraint) self.heightConstraint.active = NO;
-    self.heightConstraint = [target.heightAnchor constraintEqualToConstant:[self desiredKeyboardHeight]];
-    self.heightConstraint.priority = (UILayoutPriority)999;
-    self.heightConstraint.active = YES;
-    /* 让 self.view 始终铺满 inputView（若二者不同） */
-    if (target != self.view) {
-        self.view.frame = target.bounds;
-        self.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    }
+    [self.view setNeedsLayout];
 }
 
 - (void)updateViewConstraints {
     [super updateViewConstraints];
     if (!self.viewWillAppearCalled) return;
-    [self installHeightConstraintIfNeeded];
-    if (!self.heightConstraint) return;
-    CGFloat desired = [self desiredKeyboardHeight];
-    if (fabs(self.heightConstraint.constant - desired) > 0.5) {
-        self.heightConstraint.constant = desired;
-    }
-    if (!self.heightConstraint.active) {
-        self.heightConstraint.active = YES;
-    }
+    [self forceHeightSync];
 }
 
-/* 系统首帧会先给 target+228pt 的大高度，绘制完成后需要再推一次让系统缩回目标高度 */
+/* 系统首帧给「目标+228pt」的容器高度；绘制完后把约束停用→改值→重启并钳 frame，逼系统重新量高 */
 - (void)nudgeHeightToDesired {
-    if (!self.viewWillAppearCalled) return;
-    if (!self.heightConstraint || self.heightNudgeCount >= 4) return;
+    if (!self.viewWillAppearCalled || self.heightNudgeCount >= 6) return;
     CGFloat desired = [self desiredKeyboardHeight];
-    CGFloat actual = self.view.bounds.size.height;
-    if (actual <= desired + 4.0) return;
+    UIView *measured = self.view;
+    if (measured.bounds.size.height <= desired + 4.0) return;
     self.heightNudgeCount++;
-    self.heightConstraint.constant = desired + 0.5;
-    [self.view setNeedsLayout];
+    [self forceHeightSync];
+    if (self.heightConstraint) {
+        self.heightConstraint.active = NO;
+        self.heightConstraint.constant = desired;
+        self.heightConstraint.active = YES;
+    }
+    [measured setNeedsUpdateConstraints];
+    [measured setNeedsLayout];
+    [measured layoutIfNeeded];
+    CGRect f = measured.frame;
+    if (f.size.height > desired + 0.5) {
+        f.size.height = desired;
+        measured.frame = f;
+    }
     __weak typeof(self) weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!weak.heightConstraint) return;
-        weak.heightConstraint.constant = [weak desiredKeyboardHeight];
-        [weak.view setNeedsLayout];
-        [weak.view layoutIfNeeded];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weak nudgeHeightToDesired];
     });
 }
 
@@ -544,8 +545,8 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
         if (self.predictions.count == 0) {
             UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(x, 0, 320, h)];
             hint.text = (self.mode == IMEKeyboardModeEnglish26)
-                ? [NSString stringWithFormat:@"英文输入 · 点「大写」切大小写 · 点「中/英」回中文 · %@", sk.name]
-                : [NSString stringWithFormat:@"v1.6.5 已启动 · 选过的词下次排最前 · %@", sk.name];
+                ? [NSString stringWithFormat:@"英文 · H%.0f/%.0f iv%d n%d", self.view.bounds.size.height, self.heightConstraint.constant, self.inputView != nil ? 1 : 0, (int)self.heightNudgeCount]
+                : [NSString stringWithFormat:@"1.6.7 H%.0f/%.0f iv%d n%d · %@", self.view.bounds.size.height, self.heightConstraint.constant, self.inputView != nil ? 1 : 0, (int)self.heightNudgeCount, sk.name];
             hint.font = [UIFont systemFontOfSize:12];
             hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
             [sv addSubview:hint];
