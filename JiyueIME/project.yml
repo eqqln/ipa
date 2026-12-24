@@ -43,7 +43,7 @@ targets:
         CFBundlePackageType: APPL
         CFBundleIdentifier: com.jiyue.ime2026
         CFBundleShortVersionString: "1.9.5"
-        CFBundleVersion: "34"
+        CFBundleVersion: "35"
         MinimumOSVersion: "13.0"
         UIDeviceFamily: [1, 2]
         UILaunchScreen: {}
@@ -89,7 +89,7 @@ targets:
         CFBundlePackageType: XPC!
         CFBundleIdentifier: com.jiyue.ime2026.keyboard
         CFBundleShortVersionString: "1.9.5"
-        CFBundleVersion: "34"
+        CFBundleVersion: "35"
         MinimumOSVersion: "13.0"
         NSExtension:
           NSExtensionAttributes:
