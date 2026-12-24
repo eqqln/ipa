@@ -181,7 +181,14 @@ static int imeMatchT9Level(const char *t9, const char *input) {
 - (NSArray<NSString *> *)frequentPhrasesWithLimit:(NSInteger)limit {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    // 个人整句记忆置顶
+    // 用户自定义常用语句置顶
+    for (NSString *custom in [IMEStore shared].allCustomPhrases) {
+        if (custom.length == 0 || [seen containsObject:custom]) continue;
+        [seen addObject:custom];
+        [out addObject:custom];
+        if (out.count >= limit) return out;
+    }
+    // 个人整句记忆
     for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
         if (rec.text.length == 0 || [seen containsObject:rec.text]) continue;
         [seen addObject:rec.text];

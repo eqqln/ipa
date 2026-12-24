@@ -36,6 +36,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<IMEWordMemory *> *)allWords;
 - (NSArray<IMEPairMemory *> *)allPairs;
 - (NSArray<IMESentenceMemory *> *)allSentences;
+/// 用户自定义常用语句（左下角「常用」面板可新增/修改/删除/保存）
+- (NSArray<NSString *> *)allCustomPhrases;
+- (void)setCustomPhrases:(NSArray<NSString *> *)phrases;
 - (void)clearAll;
 - (void)flush;
 - (NSString *)storagePath;

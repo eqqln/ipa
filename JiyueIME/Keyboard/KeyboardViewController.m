@@ -30,7 +30,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     IMECandidateSourceHandwriting
 };
 
-@interface KeyboardViewController () <UIGestureRecognizerDelegate>
+@interface KeyboardViewController () <UIGestureRecognizerDelegate, UITextFieldDelegate>
 @property (nonatomic, assign) IMEKeyboardMode mode;
 @property (nonatomic, assign) IMECandidateSource candidateSource;
 @property (nonatomic, copy) NSString *composing;
@@ -70,6 +70,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
 @property (nonatomic, assign) NSInteger lastHandMode;
 @property (nonatomic, assign) BOOL candidatesExpanded;
 @property (nonatomic, strong) UIView *expandPanel;
+@property (nonatomic, strong) NSMutableArray<NSString *> *editingPhrases;
 @property (nonatomic, assign) CGFloat panStartHeight;
 @property (nonatomic, assign) BOOL panActive;
 @property (nonatomic, strong) NSMutableString *recentChinese;
@@ -840,7 +841,10 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
             }
         }
     } else {
-        NSArray *quick = @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"（", @"）", @"…"];
+        BOOL englishMode = (self.mode == IMEKeyboardModeEnglish26);
+        NSArray *quick = englishMode
+            ? @[@",", @".", @"!", @"?", @";", @":", @"\"", @"'", @"(", @")", @"&", @"@", @"#", @"-", @"/", @"…"]
+            : @[@"，", @"。", @"！", @"？", @"、", @"；", @"：", @"“", @"”", @"（", @"）", @"…"];
         for (NSString *p in quick) {
             UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
             b.frame = CGRectMake(x, 4, 40, h - 8);
@@ -948,7 +952,7 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     [self handleInputModeListFromView:g.view withEvent:nil];
 }
 
-- (void)showPhrasePanel {
+- (UIView *)phrasePanelShell {
     [self hideExpandedCandidates];
     self.candidatesExpanded = YES;
     IMESkin *sk = [IMESkin shared];
@@ -957,56 +961,249 @@ typedef NS_ENUM(NSInteger, IMECandidateSource) {
     panel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:panel];
     self.expandPanel = panel;
+    return panel;
+}
 
+- (void)showPhrasePanel {
+    UIView *panel = [self phrasePanelShell];
+    IMESkin *sk = [IMESkin shared];
     CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(W - 86, 4, 78, 28);
+    close.frame = CGRectMake(W - 72, 4, 64, 28);
     [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
     [close setTitleColor:sk.accent forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
     [close addTarget:self action:@selector(hideExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:close];
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 104, 28)];
-    title.text = @"常用整句 · 点一下直接上屏（长按「常用」切换键盘）";
-    title.font = [UIFont boldSystemFontOfSize:11.5];
+    UIButton *edit = [UIButton buttonWithType:UIButtonTypeSystem];
+    edit.frame = CGRectMake(W - 142, 4, 64, 28);
+    [edit setTitle:@"编辑" forState:UIControlStateNormal];
+    [edit setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    edit.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    edit.backgroundColor = sk.accent;
+    edit.layer.cornerRadius = 6;
+    [edit addTarget:self action:@selector(showPhraseEditor) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:edit];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 160, 28)];
+    title.text = @"常用整句 · 点一下上屏（长按「常用」切键盘）";
+    title.font = [UIFont boldSystemFontOfSize:11];
     title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
     [panel addSubview:title];
 
-    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 34, W - 12, H - 40)];
+    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 36, W - 12, H - 42)];
     grid.backgroundColor = [UIColor clearColor];
     [panel addSubview:grid];
 
+    NSArray<NSString *> *custom = [[IMEStore shared] allCustomPhrases];
     NSArray<NSString *> *phrases = [[IMEEngine shared] frequentPhrasesWithLimit:60];
     NSInteger cols = W < 370 ? 2 : 3;
     CGFloat gap = 6, side = 4;
     CGFloat bw = (grid.bounds.size.width - 2 * side - (cols - 1) * gap) / cols;
     CGFloat bh = 38;
-    for (NSInteger i = 0; i < (NSInteger)phrases.count; i++) {
-        NSInteger col = i % cols, row = i / cols;
-        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(side + col * (bw + gap), 4 + row * (bh + gap), bw, bh);
-        [b setTitle:phrases[i] forState:UIControlStateNormal];
-        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:14];
-        b.titleLabel.adjustsFontSizeToFitWidth = YES;
-        b.titleLabel.minimumScaleFactor = 0.6;
-        b.backgroundColor = [UIColor whiteColor];
-        b.layer.cornerRadius = 6;
-        b.layer.borderWidth = 1;
-        b.layer.borderColor = [sk.separator CGColor];
-        [b addTarget:self action:@selector(tapPhrasePanelItem:) forControlEvents:UIControlEventTouchUpInside];
-        objc_setAssociatedObject(b, "ime_word", phrases[i], OBJC_ASSOCIATION_COPY_NONATOMIC);
-        [grid addSubview:b];
+    CGFloat y = 4;
+
+    if (custom.count) {
+        UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(side, y, grid.bounds.size.width - 8, 20)];
+        sec.text = [NSString stringWithFormat:@"我的常用（%@）", @"自定义 · 可编辑"];
+        sec.font = [UIFont boldSystemFontOfSize:11];
+        sec.textColor = sk.accent;
+        [grid addSubview:sec];
+        y += 24;
+        for (NSInteger i = 0; i < (NSInteger)custom.count; i++) {
+            NSInteger col = i % cols, row = i / cols;
+            UIButton *b = [self phraseButton:custom[i] frame:CGRectMake(side + col * (bw + gap), y + row * (bh + gap), bw, bh) skin:sk];
+            [grid addSubview:b];
+        }
+        NSInteger crows = (custom.count + cols - 1) / cols;
+        y += crows * (bh + gap) + 8;
     }
-    NSInteger rows = (phrases.count + cols - 1) / cols;
-    grid.contentSize = CGSizeMake(grid.bounds.size.width, 8 + rows * (bh + gap));
+
+    NSMutableArray<NSString *> *recommended = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithArray:custom];
+    for (NSString *p in phrases) {
+        if ([seen containsObject:p]) continue;
+        [seen addObject:p];
+        [recommended addObject:p];
+    }
+    if (recommended.count) {
+        UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(side, y, grid.bounds.size.width - 8, 20)];
+        sec.text = @"推荐整句（高频 + 你的整句记忆）";
+        sec.font = [UIFont boldSystemFontOfSize:11];
+        sec.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
+        [grid addSubview:sec];
+        y += 24;
+        for (NSInteger i = 0; i < (NSInteger)recommended.count; i++) {
+            NSInteger col = i % cols, row = i / cols;
+            UIButton *b = [self phraseButton:recommended[i] frame:CGRectMake(side + col * (bw + gap), y + row * (bh + gap), bw, bh) skin:sk];
+            [grid addSubview:b];
+        }
+        NSInteger rrows = (recommended.count + cols - 1) / cols;
+        y += rrows * (bh + gap) + 8;
+    }
+    grid.contentSize = CGSizeMake(grid.bounds.size.width, y + 8);
+}
+
+- (UIButton *)phraseButton:(NSString *)text frame:(CGRect)frame skin:(IMESkin *)sk {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = frame;
+    [b setTitle:text forState:UIControlStateNormal];
+    [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:14];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.6;
+    b.backgroundColor = [UIColor whiteColor];
+    b.layer.cornerRadius = 6;
+    b.layer.borderWidth = 1;
+    b.layer.borderColor = [sk.separator CGColor];
+    [b addTarget:self action:@selector(tapPhrasePanelItem:) forControlEvents:UIControlEventTouchUpInside];
+    objc_setAssociatedObject(b, "ime_word", text, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return b;
 }
 
 - (void)tapPhrasePanelItem:(UIButton *)sender {
     NSString *w = objc_getAssociatedObject(sender, "ime_word");
     [self hideExpandedCandidates];
     if (w.length) [self commitText:w];
+}
+
+#pragma mark - 自定义常用语句编辑（新增 / 修改 / 删除 / 保存）
+
+- (void)showPhraseEditor {
+    UIView *panel = [self phrasePanelShell];
+    IMESkin *sk = [IMESkin shared];
+    CGFloat W = panel.bounds.size.width, H = panel.bounds.size.height;
+
+    self.editingPhrases = [[[IMEStore shared] allCustomPhrases] mutableCopy];
+    if (!self.editingPhrases) self.editingPhrases = [NSMutableArray array];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(W - 72, 4, 64, 28);
+    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
+    [close setTitleColor:sk.accent forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    [close addTarget:self action:@selector(hideExpandedCandidates) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:close];
+
+    UIButton *save = [UIButton buttonWithType:UIButtonTypeSystem];
+    save.frame = CGRectMake(W - 142, 4, 64, 28);
+    [save setTitle:@"保存" forState:UIControlStateNormal];
+    [save setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    save.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
+    save.backgroundColor = sk.accent;
+    save.layer.cornerRadius = 6;
+    [save addTarget:self action:@selector(saveCustomPhrases) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:save];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 4, W - 160, 28)];
+    title.text = @"编辑我的常用语句（改完点「保存」）";
+    title.font = [UIFont boldSystemFontOfSize:11];
+    title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
+    [panel addSubview:title];
+
+    UIScrollView *list = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 38, W - 16, H - 44)];
+    list.backgroundColor = [UIColor clearColor];
+    [panel addSubview:list];
+
+    CGFloat rowW = list.bounds.size.width;
+    CGFloat y = 6;
+    for (NSInteger i = 0; i < (NSInteger)self.editingPhrases.count; i++) {
+        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, y, rowW - 56, 38)];
+        tf.text = self.editingPhrases[i];
+        tf.placeholder = @"输入常用整句或短语";
+        tf.borderStyle = UITextBorderStyleRoundedRect;
+        tf.backgroundColor = [UIColor whiteColor];
+        tf.textColor = sk.textColor;
+        tf.font = [UIFont systemFontOfSize:14];
+        tf.returnKeyType = UIReturnKeyDone;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.delegate = self;
+        tf.tag = 6000 + i;
+        [list addSubview:tf];
+
+        UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
+        del.frame = CGRectMake(rowW - 50, y, 48, 38);
+        [del setTitle:@"删除" forState:UIControlStateNormal];
+        [del setTitleColor:[UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
+        del.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        del.backgroundColor = [UIColor whiteColor];
+        del.layer.cornerRadius = 6;
+        del.tag = 7000 + i;
+        [del addTarget:self action:@selector(deleteCustomPhrase:) forControlEvents:UIControlEventTouchUpInside];
+        [list addSubview:del];
+        y += 44;
+    }
+
+    UIButton *add = [UIButton buttonWithType:UIButtonTypeSystem];
+    add.frame = CGRectMake(0, y + 4, rowW, 40);
+    [add setTitle:@"＋ 新增一条常用语句" forState:UIControlStateNormal];
+    [add setTitleColor:sk.accent forState:UIControlStateNormal];
+    add.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    add.backgroundColor = [UIColor whiteColor];
+    add.layer.cornerRadius = 6;
+    add.layer.borderWidth = 1;
+    add.layer.borderColor = [sk.accent CGColor];
+    [add addTarget:self action:@selector(addCustomPhraseRow) forControlEvents:UIControlEventTouchUpInside];
+    [list addSubview:add];
+    y += 54;
+
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(0, y, rowW, 36)];
+    hint.text = @"自定义语句会置顶显示在「常用」里，点一下直接上屏；不填的行保存时自动跳过。";
+    hint.font = [UIFont systemFontOfSize:11];
+    hint.numberOfLines = 0;
+    hint.textColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.53 alpha:1.0];
+    [list addSubview:hint];
+    list.contentSize = CGSizeMake(rowW, y + 44);
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    NSInteger idx = textField.tag - 6000;
+    if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
+        self.editingPhrases[idx] = textField.text ?: @"";
+    }
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)addCustomPhraseRow {
+    [self.view endEditing:YES];
+    [self.editingPhrases addObject:@""];
+    [self showPhraseEditor];
+    UIView *panel = self.expandPanel;
+    UIScrollView *list = panel.subviews.lastObject;
+    if ([list isKindOfClass:[UIScrollView class]]) {
+        UITextField *last = (UITextField *)[list viewWithTag:6000 + self.editingPhrases.count - 1];
+        [last becomeFirstResponder];
+        [list scrollRectToVisible:CGRectMake(0, MAX(0, last.frame.origin.y - 40), list.bounds.size.width, 100) animated:YES];
+    }
+}
+
+- (void)deleteCustomPhrase:(UIButton *)sender {
+    [self.view endEditing:YES];
+    NSInteger idx = sender.tag - 7000;
+    if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
+        [self.editingPhrases removeObjectAtIndex:idx];
+        [self showPhraseEditor];
+    }
+}
+
+- (void)saveCustomPhrases {
+    [self.view endEditing:YES];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *raw in self.editingPhrases) {
+        NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (s.length == 0 || [seen containsObject:s]) continue;
+        [seen addObject:s];
+        [out addObject:s];
+    }
+    [[IMEStore shared] setCustomPhrases:out];
+    [self showPhrasePanel];
 }
 
 - (void)tapCandidate:(UIButton *)sender {
