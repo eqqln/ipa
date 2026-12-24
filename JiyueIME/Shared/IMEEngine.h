@@ -16,7 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 记住用户打过的整句，下次同样拼音直接置顶
 - (void)learnSentence:(NSString *)text pinyin:(NSString *)pinyin t9:(NSString *)t9;
 /// 把中文串转为拼音与 T9 数字串（用于整句记忆）
-- (void)sentencePinyinForChinese:(NSString *)text pinyin:(NSString **)pinyin t9:(NSString **)t9;
+- (void)sentencePinyinForChinese:(NSString *)text
+                          pinyin:(NSString * _Nullable * _Nullable)pinyin
+                              t9:(NSString * _Nullable * _Nullable)t9;
 /// 查询某个词的标准拼音（音节分隔）
 - (NSString *)pinyinForWord:(NSString *)word;
 /// 取上下文末尾连续中文

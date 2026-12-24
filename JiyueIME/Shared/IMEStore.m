@@ -16,8 +16,6 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IMEWordMemory *> *words;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IMEPairMemory *> *pairs;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IMESentenceMemory *> *sentences;
-@property (nonatomic, assign) CGFloat keyboardHeightOffset;
-@property (nonatomic, assign) NSInteger handMode;
 @property (nonatomic, assign) NSInteger sequence;
 @property (nonatomic, strong) NSURL *storageURL;
 @property (nonatomic, assign) BOOL usesAppGroup;
