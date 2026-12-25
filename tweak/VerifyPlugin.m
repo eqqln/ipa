@@ -329,6 +329,13 @@ static NSString * vpDecrypt(NSString *cipher) {
     }];
 }
 
+- (void)stopHeartbeat {
+    if (self.heartbeatTimer) {
+        [self.heartbeatTimer invalidate];
+        self.heartbeatTimer = nil;
+    }
+}
+
 - (void)heartbeat {
     NSDictionary *cfg = [self config];
     NSString *card = [[NSUserDefaults standardUserDefaults] stringForKey:kCardKey] ?: @"";
@@ -347,15 +354,39 @@ static NSString * vpDecrypt(NSString *cipher) {
     [req setValue:nonce forHTTPHeaderField:@"X-Nonce"];
     [req setValue:sign forHTTPHeaderField:@"X-Sign"];
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"card": card, @"udid": udid} options:0 error:nil];
+    __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (!e && d) {
-            NSDictionary *j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-            if ([j[@"code"] integerValue] == 0) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self showAnnouncement:j[@"data"][@"announcement"]];
-                });
-            }
+        if (e || !d) return;   /* 网络异常不管，等下一次心跳，避免误锁 */
+        NSDictionary *j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if (![j isKindOfClass:[NSDictionary class]]) return;
+        NSInteger code = [j[@"code"] integerValue];
+        if (code == 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf showAnnouncement:j[@"data"][@"announcement"]];
+            });
+            return;
         }
+        /* 服务端明确拒绝：1006 已过期 / 1005 已冻结 / 1004 不存在 / 1007 设备超限 / 1008 应用不匹配
+           → 立即锁定：停心跳 + 清缓存卡号 + 弹窗要求重新输入激活码（临时卡过期不再继续可用） */
+        NSString *msg = [j[@"msg"] isKindOfClass:[NSString class]] ? j[@"msg"] : @"激活码已失效";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf stopHeartbeat];
+            [[NSUserDefaults standardUserDefaults] removeObjectForKey:kCardKey];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [weakSelf showAlertTitle:[weakSelf uiText:@"act_fail_title" default:@"验证失败"]
+                             message:[NSString stringWithFormat:@"%@，请重新输入激活码", msg]
+                           inputCard:YES
+                             handler:^(NSString *card) {
+                NSString *clean = [[(card ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
+                if (clean.length < 8) {
+                    [weakSelf askForCard:[weakSelf uiText:@"act_invalid" default:@"激活码格式不正确，请重新输入"]];
+                    return;
+                }
+                [[NSUserDefaults standardUserDefaults] setObject:clean forKey:kCardKey];
+                [[NSUserDefaults standardUserDefaults] synchronize];
+                [weakSelf verifyCard:clean];
+            }];
+        });
     }];
     [task resume];
 }

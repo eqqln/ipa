@@ -53,8 +53,10 @@ static NSString * const kCookieName = @"ipa_member_sess";
 #pragma mark - 套餐规则
 
 + (NSArray<NSString *> *)allowedKeysForLevel:(NSInteger)level {
-    /* 任意注册用户（普通会员 level 0 起）都可以添加全部插件；套餐只影响可自定义配置与免授权范围 */
-    (void)level;
+    /* 以服务端 /api/plugin/apps 下发的 allowed_plugins 为准；这里是断网兜底：
+       普通会员(0)=基础三件；VIP(1)=六件+授权码；SVIP/超级至尊(>=2)=全部八件 */
+    if (level <= 0) return @[@"verify", @"adblock", @"swipeback"];
+    if (level == 1) return @[@"verify", @"adblock", @"swipeback", @"anticrash", @"applock", @"antidebug"];
     return @[@"verify", @"adblock", @"swipeback", @"anticrash", @"applock", @"antidebug", @"authguard", @"brandkit"];
 }
 

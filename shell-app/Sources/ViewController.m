@@ -589,7 +589,12 @@
         BOOL allowed = [self pluginAllowed:p[@"key"]];
         NSString *desc = p[@"desc"];
         if (custom) desc = [desc stringByAppendingString:@"  · 已自定义"];
-        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 请登录会员或输入管理员口令"];
+        if (!allowed) {
+            if ([MemberAPI shared].profile.loggedIn)
+                desc = [desc stringByAppendingString:@"  🔒 当前套餐不含（升级解锁）"];
+            else
+                desc = [desc stringByAppendingString:@"  🔒 请登录会员或输入管理员口令"];
+        }
         NSString *t = [NSString stringWithFormat:@"%@ %@\n    %@", mark, p[@"name"], desc];
         [b setTitle:t forState:UIControlStateNormal];
         [b setTitleColor:(sel ? [UIColor colorWithRed:0.08 green:0.32 blue:0.72 alpha:1]
@@ -611,8 +616,13 @@
     NSString *k = all[i][@"key"];
     BOOL now = ![self.pluginOn[k] boolValue];
     if (now && ![self pluginAllowed:k]) {
-        [self log:[NSString stringWithFormat:@"🔒 「%@」需要先登录会员，或点「🔑 管理员通道」输入口令解锁后台登录后使用",
-                   all[i][@"name"]]];
+        if ([MemberAPI shared].profile.loggedIn) {
+            [self log:[NSString stringWithFormat:@"🔒 「%@」不在当前会员套餐内：普通会员可用 添加授权码 / 去广告 / 滑动返回，开通 VIP / SVIP 解锁更多插件（会员空间可升级）",
+                       all[i][@"name"]]];
+        } else {
+            [self log:[NSString stringWithFormat:@"🔒 「%@」需要先登录会员，或点「🔑 管理员通道」输入口令解锁后台登录后使用",
+                       all[i][@"name"]]];
+        }
         return;
     }
     self.pluginOn[k] = @(now);
@@ -626,7 +636,11 @@
     NSInteger on = 0;
     for (NSDictionary *p in all) if ([self.pluginOn[p[@"key"]] boolValue]) on++;
     BOOL target = (on != (NSInteger)all.count);
-    for (NSDictionary *p in all) self.pluginOn[p[@"key"]] = @(target);
+    for (NSDictionary *p in all) {
+        /* 全选只选当前会员套餐可用的插件，套餐外的保持不选 */
+        if (target && ![self pluginAllowed:p[@"key"]]) { self.pluginOn[p[@"key"]] = @NO; continue; }
+        self.pluginOn[p[@"key"]] = @(target);
+    }
     [self savePluginState];
     [self refreshPluginUI];
     [self log:target ? @"➕ 已全选全部插件" : @"➖ 已全部取消"];
