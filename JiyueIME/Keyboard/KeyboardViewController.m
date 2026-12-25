@@ -859,29 +859,37 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         NSInteger idx = MIN(self.selectedCandidateIndex, (NSInteger)self.candidates.count - 1);
         if (idx >= 0) preferred = [[IMEEngine shared] pinyinForWord:self.candidates[idx]] ?: @"";
     }
-    NSString *disp = [[IMEEngine shared] pinyinDisplayForInput:self.composing
-                                                           t9:t9
-                                               preferredPinyin:preferred];
     if (t9) {
-        // 九键中文：拼写区绝不出现数字。数字串切不出拼音时（如 77 → QQ/q q），
-        // 显示当前选中的字母候选；没有候选就不显示，绝不把 7/7 这种按键数字甩给用户
-        BOOL hasDigit = NO;
-        for (NSUInteger i = 0; i < disp.length; i++) {
-            unichar c = [disp characterAtIndex:i];
-            if (c >= '0' && c <= '9') { hasDigit = YES; break; }
-        }
-        if (hasDigit) {
-            NSString *top = self.candidates.count ? self.candidates[0] : @"";
-            BOOL ascii = top.length > 0;
-            for (NSUInteger i = 0; i < top.length && ascii; i++) {
-                unichar c = [top characterAtIndex:i];
-                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) ascii = NO;
+        // 九键顶栏只显示拼音，永不显示按键数字：
+        // ① 双拼连写（整串音节能完整覆盖 → nihaowo 这种连续字母串）；
+        // ② 连写拿不到就退回逐音节单拼（ni hao）；
+        // ③ 再拿不到就用当前候选的拼音；④ 都没有才退回当前字母候选（QQ / qq）。
+        NSString *joined = [[IMEEngine shared] pinyinJoinedForInput:self.composing
+                                                                t9:YES
+                                                    preferredPinyin:preferred];
+        if (joined.length) return joined;
+        NSString *disp = [[IMEEngine shared] pinyinDisplayForInput:self.composing
+                                                               t9:YES
+                                                   preferredPinyin:preferred];
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (NSString *seg in [disp componentsSeparatedByString:@" "]) {
+            if (seg.length == 0) continue;
+            BOOL lettersOnly = YES;
+            for (NSUInteger i = 0; i < seg.length; i++) {
+                unichar c = [seg characterAtIndex:i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) { lettersOnly = NO; break; }
             }
-            if (ascii) return top;
-            return @"";
+            if (lettersOnly) [parts addObject:seg];
         }
+        if (parts.count) return [parts componentsJoinedByString:@" "];
+        NSString *top = self.candidates.count ? self.candidates[0] : @"";
+        if (top.length) {
+            NSString *py = [[IMEEngine shared] pinyinForWord:top];
+            if (py.length) return [py stringByReplacingOccurrencesOfString:@"'" withString:@" "];
+        }
+        return @"";
     }
-    return disp;
+    return self.composing;
 }
 
 - (void)layoutTopBar {

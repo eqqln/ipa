@@ -729,6 +729,54 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     return [letters componentsJoinedByString:@" "];
 }
 
+/* 顶栏「双拼连写」回显：整串音节完整覆盖时把读音连成一个字母串
+   （26 键 woxiangnile → woxiangnile，九键 966426453 → woxiangnile）；
+   覆盖不全时只回显已解析出的拼音字母，任何情况下都不把按键数字甩给用户。 */
+- (NSString *)pinyinJoinedForInput:(NSString *)input
+                                t9:(BOOL)t9Mode
+                   preferredPinyin:(NSString *)preferred {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length == 0) return @"";
+    if (preferred.length) {
+        NSString *flat = [[preferred stringByReplacingOccurrencesOfString:@"'" withString:@""]
+                          stringByReplacingOccurrencesOfString:@" " withString:@""];
+        BOOL match = t9Mode ? [imeT9OfPinyin(flat) isEqualToString:raw]
+                            : [imeNormalizeInput(flat) isEqualToString:raw];
+        if (match) return flat;
+    }
+    NSArray<NSString *> *segs = [self displaySyllablesForInput:raw t9Mode:t9Mode];
+    if (segs.count) {
+        NSMutableString *out = [NSMutableString string];
+        for (NSString *seg in segs) {
+            NSString *py = t9Mode ? self.displayT9Syllable[seg] : seg;
+            if (py.length == 0) return [out copy] ?: @"";
+            [out appendString:py];
+        }
+        if (out.length) return [out copy];
+    }
+    NSMutableString *out = [NSMutableString string];
+    NSUInteger pos = 0;
+    while (pos < raw.length) {
+        BOOL found = NO;
+        for (NSUInteger L = MIN((NSUInteger)6, raw.length - pos); L >= (t9Mode ? 2 : 1); L--) {
+            NSString *seg = [raw substringWithRange:NSMakeRange(pos, L)];
+            NSString *py = nil;
+            if (t9Mode) {
+                py = self.displayT9Syllable[seg];
+            } else if ([self.displayFullKeys containsObject:seg]) {
+                py = seg;
+            }
+            if (py.length == 0) continue;
+            [out appendString:py];
+            pos += L;
+            found = YES;
+            break;
+        }
+        if (!found) break;
+    }
+    return [out copy] ?: @"";
+}
+
 /* 整句没完整命中时，给出当前输入的最长多字前缀词组。
    例如打「你好，吃饭了吗，今天天气不错」而词库没有整句时，
    先给「你好」「你好，吃饭了吗」这类词组，选完只消耗对应按键，余下继续拼后半句。 */
@@ -1079,7 +1127,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     }
 
     // 3) 整句解码：至少 4 个音节才出整句（3 音节以内候选栏词组已够，避免「你奇案」这类硬拼句）
-    if (segCount >= 4) {
+    if (segCount >= 3) {
         NSArray<NSString *> *combo = [self sentenceCandidatesForInput:input t9Mode:t9Mode limit:3];
         NSInteger r = 0;
         for (NSString *w in combo) {
@@ -1148,7 +1196,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
-        if (w.length < 4) continue;
+        if (w.length < 3) continue;
         if (![it[@"exact"] boolValue]) continue; // 整句栏只收整串命中，不混入更长的补全词
         if ([seen containsObject:w]) continue;
         [seen addObject:w];
@@ -1162,8 +1210,8 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     const char *inC = input.UTF8String;
     size_t n = strlen(inC);
     if (n == 0 || limit <= 0) return @[];
-    // 整句解码只服务长句：至少 4 个音节；短输入交给候选栏词组，避免「你奇案」这类硬拼句
-    if ([self syllablesForInput:input].count < 4) return @[];
+    // 整句解码：至少 3 个音节就出整句（woxiangni → 我想你），2 音节内交给候选栏词组
+    if ([self syllablesForInput:input].count < 3) return @[];
     NSMutableArray<NSMutableArray<NSNumber *> *> *matches = [NSMutableArray arrayWithCapacity:n];
     for (size_t pos = 0; pos < n; pos++) {
         // 单字与多字词分开留名额：否则「好/那/哦/鄂」这类超高词频单字会把「干吗」挤出候选
