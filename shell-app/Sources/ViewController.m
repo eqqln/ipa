@@ -137,7 +137,7 @@
     self.connectBtn.hidden  = !self.showAdmin;
     self.appHint.hidden     = !self.showAdmin;
     self.appPicker.hidden   = !self.showAdmin;
-    [self.adminToggleBtn setTitle:(self.showAdmin ? @"🔧 收起管理员通道" : @"🔧 管理员通道（可选，普通用户不用点）")
+    [self.adminToggleBtn setTitle:(self.showAdmin ? @"🔧 收起管理员通道（已解锁）" : @"🔑 管理员通道（输入口令展开后台登录）")
                          forState:UIControlStateNormal];
 
     if (p.loggedIn) {
@@ -184,14 +184,47 @@
 }
 
 - (void)toggleAdmin {
-    self.showAdmin = !self.showAdmin;
-    [self log:self.showAdmin ? @"🔧 已展开管理员通道（可选）" : @"🔧 已收起管理员通道"];
-    [self refreshMemberUI];
-    [self relayout];
+    if (self.showAdmin) {
+        self.showAdmin = NO;
+        [self log:@"🔒 管理员通道已收起"];
+        [self refreshMemberUI];
+        [self relayout];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 管理员通道"
+                                                                message:@"输入管理员口令，展开后台登录界面（服务器 / 后台账号 / 后台密码 / 获取全部应用）"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"管理员口令";
+        tf.secureTextEntry = YES;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) ws = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"解锁" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *pw = [ac.textFields.firstObject.text
+                        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([pw isEqualToString:kAdminPassphrase]) {
+            ws.showAdmin = YES;
+            [ws refreshMemberUI];
+            [ws relayout];
+            [ws log:@"🔓 管理员通道已解锁：填后台账号 / 后台密码后可登录后台并拉取全部应用（管理员全部插件可用）"];
+        } else {
+            [ws log:@"❌ 管理员口令不正确"];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (BOOL)hasAdminSession {
+    return self.cookie.length > 0;
 }
 
 - (BOOL)pluginAllowed:(NSString *)key {
-    return [[MemberAPI shared] isPluginAllowed:key];
+    if ([MemberAPI shared].profile.loggedIn) return [[MemberAPI shared] isPluginAllowed:key];
+    if ([self hasAdminSession]) return YES;   /* 管理员后台登录后全开 */
+    return NO;
 }
 
 #pragma mark - 应用卡片（会员自动获取）
@@ -538,7 +571,7 @@
         BOOL allowed = [self pluginAllowed:p[@"key"]];
         NSString *desc = p[@"desc"];
         if (custom) desc = [desc stringByAppendingString:@"  · 已自定义"];
-        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 请先登录会员（免费注册）"];
+        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 请登录会员或输入管理员口令"];
         NSString *t = [NSString stringWithFormat:@"%@ %@\n    %@", mark, p[@"name"], desc];
         [b setTitle:t forState:UIControlStateNormal];
         [b setTitleColor:(sel ? [UIColor colorWithRed:0.08 green:0.32 blue:0.72 alpha:1]
@@ -560,7 +593,7 @@
     NSString *k = all[i][@"key"];
     BOOL now = ![self.pluginOn[k] boolValue];
     if (now && ![self pluginAllowed:k]) {
-        [self log:[NSString stringWithFormat:@"🔒 「%@」需要先登录会员：点最上面「👤 会员登录 / 免费注册」，任意注册用户都能添加插件",
+        [self log:[NSString stringWithFormat:@"🔒 「%@」需要先登录会员，或点「🔑 管理员通道」输入口令解锁后台登录后使用",
                    all[i][@"name"]]];
         return;
     }
@@ -802,6 +835,7 @@
             return;
         }
         weak.cookie = cookie;
+        [weak refreshPluginUI];
         [[NSUserDefaults standardUserDefaults] setObject:cookie forKey:kStoredCookieKey];
         [[NSUserDefaults standardUserDefaults] synchronize];
         [weak log:@"✅ 登录成功，拉取应用列表…"];
@@ -867,8 +901,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 #pragma mark - 添加授权码（一键）
 - (void)addAuthOnly {
     if (!self.ipaPath) { [self log:@"⚠️ 请先选择要添加授权的 IPA（③ 区）"]; return; }
-    if (![MemberAPI shared].profile.loggedIn) {
-        [self log:@"🔒 请先点最上面「👤 会员登录 / 免费注册」登录会员（免费版即可使用授权码注入）"];
+    if (![MemberAPI shared].profile.loggedIn && ![self hasAdminSession]) {
+        [self log:@"🔒 请先登录会员，或用管理员口令解锁后台登录（两种身份都能用授权码注入）"];
         return;
     }
     NSString *key = self.pickedAppKey.length ? self.pickedAppKey : (self.customKeyField.text ?: @"");
@@ -896,8 +930,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 
     MemberAPI *ma = [MemberAPI shared];
     ma.server = [self currentServer];
-    if (!ma.profile.loggedIn) {
-        [self log:@"🔒 请先点最上面「👤 会员登录 / 免费注册」登录会员：任意注册用户都能添加全部插件"];
+    if (!ma.profile.loggedIn && ![self hasAdminSession]) {
+        [self log:@"🔒 请先登录会员，或用管理员口令解锁后台登录：两种身份都能添加全部插件"];
         return;
     }
 
