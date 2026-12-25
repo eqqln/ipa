@@ -505,7 +505,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         __block NSInteger visited = 0;
         __block void (^walk)(NSUInteger, NSMutableArray<NSString *> *, double, NSInteger);
         walk = ^(NSUInteger pos, NSMutableArray<NSString *> *path, double score, NSInteger count) {
-            if (visited > 8000 || found.count >= 300) return;
+            if (visited > 12000 || found.count >= 300) return;
             if (pos == len) {
                 NSString *reading = [path componentsJoinedByString:@" "];
                 if (reading.length == 0 || [seen containsObject:reading]) return;
@@ -685,6 +685,50 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
 /* 输入是否「还在往拼音上走」：能整串切成音节，或末尾停在半个音节上
    （26 键 nih → ni + h（ha 的开头），九键 644 → 64(ni) + 4（hi 的开头））。
    处于这种状态时只出中文候选，绝不塞 mgg / MGH 这类按键组合字母串。 */
+/* 定位候选词对应的按键区间（必须落在音节边界上）：
+   前缀词消耗开头，子串词消耗中间/尾巴（…zai gan ma 里点「干嘛」只消耗 426），
+   余下按键继续留在拼写区；对不上词典拼音时（整句 / 生成词）按整串消耗。 */
+- (NSRange)keyRangeForWord:(NSString *)word input:(NSString *)input {
+    NSString *raw = imeNormalizeInput(input ?: @"");
+    if (raw.length == 0 || word.length == 0) return NSMakeRange(NSNotFound, 0);
+    BOOL t9Mode = ([raw characterAtIndex:0] >= '0' && [raw characterAtIndex:0] <= '9');
+    NSString *py = [self pinyinForWord:word];
+    if (py.length == 0) {
+        for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
+            if ([rec.text isEqualToString:word]) { py = rec.pinyin; break; }
+        }
+    }
+    if (py.length == 0) {
+        for (IMEWordMemory *rec in [IMEStore shared].allWords) {
+            if ([rec.word isEqualToString:word]) { py = rec.pinyin; break; }
+        }
+    }
+    if (py.length == 0) {
+        return word.length >= 2 ? NSMakeRange(0, raw.length) : NSMakeRange(NSNotFound, 0);
+    }
+    NSString *flat = [[py stringByReplacingOccurrencesOfString:@"'" withString:@""]
+                      stringByReplacingOccurrencesOfString:@" " withString:@""];
+    NSString *key = t9Mode ? imeT9OfPinyin(flat) : flat;
+    if (key.length == 0 || key.length > raw.length) return NSMakeRange(NSNotFound, 0);
+    NSMutableSet<NSNumber *> *bounds = [NSMutableSet setWithObject:@0];
+    NSUInteger acc = 0;
+    for (NSString *syl in [self syllablesForInput:raw]) {
+        acc += syl.length;
+        if (acc <= raw.length) [bounds addObject:@(acc)];
+    }
+    [bounds addObject:@(raw.length)];
+    NSRange search = NSMakeRange(0, raw.length);
+    while (search.length >= key.length) {
+        NSRange r = [raw rangeOfString:key options:0 range:search];
+        if (r.location == NSNotFound) break;
+        if ([bounds containsObject:@(r.location)] && [bounds containsObject:@(r.location + r.length)]) return r;
+        NSUInteger next = r.location + 1;
+        if (next > raw.length) break;
+        search = NSMakeRange(next, raw.length - next);
+    }
+    return NSMakeRange(NSNotFound, 0);
+}
+
 - (BOOL)inputCanStillBePinyin:(NSString *)raw t9Mode:(BOOL)t9Mode {
     NSString *s0 = imeNormalizeInput(raw ?: @"");
     if (s0.length == 0) return NO;
@@ -1203,7 +1247,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         NSInteger r = 0;
         for (NSString *w in combo) {
             if (w.length == 0) continue;
-            double score = 1780000000.0 - (double)r * 100000.0;
+            double score = 1850000000.0 - (double)r * 100000.0;
             [items addObject:@{@"w": w, @"s": @(score), @"exact": @1, @"combo": @1}];
             r++;
         }
@@ -1214,7 +1258,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         NSArray<NSDictionary *> *chunks = [self leadingPhraseCandidatesForInput:input limit:16];
         for (NSDictionary *ch in chunks) {
             double score = 1800000000.0 + [ch[@"s"] doubleValue];
-            [items addObject:@{@"w": ch[@"w"], @"s": @(score), @"exact": @1}];
+            [items addObject:@{@"w": ch[@"w"], @"s": @(score), @"exact": @1, @"whole": @1}];
         }
     }
 
@@ -1249,10 +1293,9 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:60];
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
-        // 整句与长短语交给上方「整句预选栏」；候选栏保留 1~3 字词组，
-        // 但整串精确命中的完整词（如 woxiangnile → 我想你了）必须留在候选栏第一位，不能只剩被截断的前缀
-        if ([it[@"combo"] boolValue]) continue;
-        if (w.length > 3 && ![it[@"whole"] boolValue]) continue;
+        // 整句（combo）既进上方整句栏，也留在候选栏第一位，点一下整句直接上屏；
+        // 候选栏其余位置保留 1~3 字词组与整串精确命中的长词
+        if (w.length > 3 && ![it[@"whole"] boolValue] && ![it[@"combo"] boolValue]) continue;
         [out addObject:w];
         if (out.count >= 60) break;
     }
@@ -1341,13 +1384,13 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     dfs = ^(size_t pos, NSMutableString *cur, double score, NSInteger segs, NSString *lastChar) {
         IMEEngine *ss = ws;
         if (!ss) return;
-        if (visited > 8000 || found.count > 60) return;
+        if (visited > 20000 || found.count > 120) return;
         visited++;
         if (pos >= n) {
             if (cur.length > 0) [found addObject:@{@"w": [cur copy], @"s": @(score)}];
             return;
         }
-        if (segs >= 6) return;
+        if (segs >= 16) return;
         for (NSNumber *num in matches[pos]) {
             IMEBuiltinItem it = ss.builtin[num.intValue];
             const char *key = t9Mode ? it.t9 : it.full;

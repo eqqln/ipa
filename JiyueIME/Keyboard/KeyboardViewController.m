@@ -2331,19 +2331,21 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         [self reloadPredictions];
         return;
     }
-    // 词组分段上屏：整句没有完整命中时，点「你好」只上屏这一词组，
-    // 消耗对应按键，余下按键继续拼「吃饭了吗」，不会直接掉回单字
-    if (self.candidateSource == IMECandidateSourcePinyin) {
-        NSString *prefixKey = [[IMEEngine shared] prefixKeyForWord:word input:self.composing];
-        if (prefixKey.length) {
-            NSString *ctx = [self currentContext];
+    // 分段上屏（通用）：不管点的是开头词、中间词还是结尾词（ne zai gan ma 里点「干嘛」），
+    // 只消耗它自己那一段按键，余下拼音留在拼写区接着拼，
+    // 绝不会因为点了「干嘛」就把「我想你了你在」整串吞掉。
+    if (self.candidateSource == IMECandidateSourcePinyin && self.composing.length > 0) {
+        NSRange kr = [[IMEEngine shared] keyRangeForWord:word input:self.composing];
+        if (kr.location != NSNotFound && kr.length > 0) {
+            NSString *key = [self.composing substringWithRange:kr];
+            NSString *ctx2 = [self currentContext];
             [self.textDocumentProxy insertText:word];
-            [[IMEEngine shared] learnSelection:word forInput:prefixKey];
-            if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
-            [self recordRecentSentenceWithWord:word pinyin:prefixKey];
+            [[IMEEngine shared] learnSelection:word forInput:key];
+            if (ctx2.length) [[IMEEngine shared] learnPrediction:word after:ctx2];
+            [self recordRecentSentenceWithWord:word pinyin:key];
             [[IMEStore shared] flush];
             NSMutableString *rest = [self.composing mutableCopy];
-            if (prefixKey.length <= rest.length) [rest deleteCharactersInRange:NSMakeRange(0, prefixKey.length)];
+            if (kr.location + kr.length <= rest.length) [rest deleteCharactersInRange:kr];
             self.composing = rest.length ? [rest copy] : @"";
             self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
             self.abcSelectMode = NO;
