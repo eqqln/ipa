@@ -53,6 +53,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)pinyinJoinedForInput:(NSString *)input
                        t9:(BOOL)t9Mode
            preferredPinyin:(NSString *)preferred;
+- (BOOL)inputCanStillBePinyin:(NSString *)raw t9Mode:(BOOL)t9Mode;
 /// 前缀词组：整句没有完整命中时，给出可先上屏的多字词组及对应键串（余下按键继续拼后半句）
 - (NSArray<NSDictionary *> *)leadingPhraseCandidatesForInput:(NSString *)input limit:(NSInteger)limit;
 /// 判断候选词是否只是当前输入的前缀词组，返回其占用的输入键串；完整命中返回 nil

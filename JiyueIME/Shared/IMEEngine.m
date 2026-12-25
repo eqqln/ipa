@@ -682,6 +682,51 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
                          self.displayT9Syllable, self.syllableWeightFull);
 }
 
+/* 输入是否「还在往拼音上走」：能整串切成音节，或末尾停在半个音节上
+   （26 键 nih → ni + h（ha 的开头），九键 644 → 64(ni) + 4（hi 的开头））。
+   处于这种状态时只出中文候选，绝不塞 mgg / MGH 这类按键组合字母串。 */
+- (BOOL)inputCanStillBePinyin:(NSString *)raw t9Mode:(BOOL)t9Mode {
+    NSString *s0 = imeNormalizeInput(raw ?: @"");
+    if (s0.length == 0) return NO;
+    NSSet<NSString *> *keySet = t9Mode ? [NSSet setWithArray:[self.displayT9Syllable allKeys]]
+                                       : self.displayFullKeys;
+    if (keySet.count == 0) return NO;
+    NSUInteger maxKeyLen = 0;
+    for (NSString *k in keySet) {
+        if (k.length > maxKeyLen) maxKeyLen = k.length;
+    }
+    if (maxKeyLen == 0) return NO;
+    NSUInteger n = s0.length;
+    NSMutableDictionary<NSNumber *, NSNumber *> *memo = [NSMutableDictionary dictionary];
+    __block BOOL (^can)(NSUInteger);
+    can = ^BOOL(NSUInteger pos) {
+        NSNumber *mv = memo[@(pos)];
+        if (mv) return mv.boolValue;
+        BOOL res = NO;
+        if (pos >= n) {
+            res = YES;
+        } else {
+            // 末尾停在半个音节：剩余串是某个音节键的真前缀
+            NSString *rest = [s0 substringFromIndex:pos];
+            if (rest.length >= 1 && rest.length <= maxKeyLen) {
+                for (NSString *k in keySet) {
+                    if (k.length > rest.length && [k hasPrefix:rest]) { res = YES; break; }
+                }
+            }
+            if (!res) {
+                for (NSUInteger L = 1; L <= maxKeyLen && pos + L <= n; L++) {
+                    NSString *seg = [s0 substringWithRange:NSMakeRange(pos, L)];
+                    if (![keySet containsObject:seg]) continue;
+                    if (can(pos + L)) { res = YES; break; }
+                }
+            }
+        }
+        memo[@(pos)] = @(res);
+        return res;
+    };
+    return can(0);
+}
+
 - (NSString *)pinyinDisplayForInput:(NSString *)input
                                  t9:(BOOL)t9Mode
                      preferredPinyin:(NSString *)preferred {
@@ -1102,15 +1147,41 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     // 2.4) 英文字母候选：九键数字串（77 → QQ / qq / PP…）或拼不成拼音的字母串（qq → QQ / qq）
     //      拼音能完整切分时排在中文之后；切不出拼音（纯字母缩写）时直接排最前
     BOOL inputParsedAsPinyin = ([self displaySyllablesForInput:input t9Mode:t9Mode].count > 0);
-    NSArray<NSString *> *latinCands = t9Mode
-        ? [self latinCandidatesForT9Digits:input limit:12]
-        : [self latinCandidatesForLetterInput:input limit:4];
+    // 只要用户还在拼拼音（含末尾半个音节，如 nih / 644），就一位字母候选都不出：
+    // mgg / MGH / mgh 这种按键组合字母串只在输入根本拼不成拼音时（77 → QQ、qq）才出现
+    BOOL stillPinyin = [self inputCanStillBePinyin:input t9Mode:t9Mode];
+    NSArray<NSString *> *latinCands = stillPinyin ? @[]
+        : (t9Mode ? [self latinCandidatesForT9Digits:input limit:12]
+                  : [self latinCandidatesForLetterInput:input limit:4]);
     if (latinCands.count) {
         double base = inputParsedAsPinyin ? 1320000000.0 : 1660000000.0;
         NSInteger li = 0;
         for (NSString *lw in latinCands) {
             [items addObject:@{@"w": lw, @"s": @(base - (double)li * 1000.0), @"exact": @1}];
             li++;
+        }
+    }
+
+    // 2.45) 半拼补字：末尾音节还没打完（九键 644 = ni + 半个音、26 键 nih = ni + h），
+    //       先把最后一个完整音节的同音字顶上来（644 → 你 / 呢 / 泥），候选栏不再空着
+    if (stillPinyin && !inputParsedAsPinyin) {
+        NSUInteger bestLen = 0;
+        for (NSUInteger L = input.length; L >= (t9Mode ? 2u : 1u); L--) {
+            NSString *pre = [input substringToIndex:L];
+            if ([self displaySyllablesForInput:pre t9Mode:t9Mode].count) { bestLen = L; break; }
+        }
+        if (bestLen > 0) {
+            NSArray<NSString *> *segs = [self displaySyllablesForInput:[input substringToIndex:bestLen] t9Mode:t9Mode];
+            NSString *lastKey = segs.lastObject;
+            NSString *py = t9Mode ? (self.displayT9Syllable[lastKey] ?: @"") : lastKey;
+            if (py.length) {
+                NSArray<NSString *> *chars = [self charactersForPinyin:py limit:10];
+                NSInteger ci = 0;
+                for (NSString *ch in chars) {
+                    [items addObject:@{@"w": ch, @"s": @(1560000000.0 - (double)ci * 1000.0), @"exact": @0}];
+                    ci++;
+                }
+            }
         }
     }
 
@@ -1197,6 +1268,13 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     for (NSDictionary *it in items) {
         NSString *w = it[@"w"];
         if (w.length < 3) continue;
+        // 整句栏只收中文成句：英文缩写 / 字母串（MGG / mgg）一律不进这一行
+        BOOL asciiOnly = YES;
+        for (NSUInteger i = 0; i < w.length && asciiOnly; i++) {
+            unichar c = [w characterAtIndex:i];
+            if (c > 0x7f) asciiOnly = NO;
+        }
+        if (asciiOnly) continue;
         if (![it[@"exact"] boolValue]) continue; // 整句栏只收整串命中，不混入更长的补全词
         if ([seen containsObject:w]) continue;
         [seen addObject:w];
