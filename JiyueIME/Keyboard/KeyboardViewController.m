@@ -722,7 +722,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     }
 }
 
-#pragma mark - 模式栏防误触（蹭到不切换，长按或二次确认才生效）
+#pragma mark - 模式栏：单击直接切换（不再需要二次确认）
 
 - (void)cancelModeHold {
     self.modeHoldToken++;
@@ -730,24 +730,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 
 - (void)modeTouchDown:(UIButton *)sender {
     [self cancelModeHold];
-    self.modeHoldConfirmed = NO;
-    NSInteger token = self.modeHoldToken;
-    IMESkin *sk = [IMESkin shared];
-    sender.backgroundColor = [sk.accent colorWithAlphaComponent:0.28];
-    sender.layer.borderWidth = 1.5;
-    sender.layer.borderColor = [sk.accent CGColor];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        KeyboardViewController *strongSelf = weakSelf;
-        if (!strongSelf || strongSelf.modeHoldToken != token) return;
-        if (![sender isDescendantOfView:strongSelf.modeBar]) return;
-        strongSelf.modeHoldConfirmed = YES;
-        [strongSelf clearModePending];
-        [strongSelf hideModeToast];
-        [strongSelf performModeAction:sender.tag - 3000];
-        [strongSelf rebuildModeBar];
-    });
+    sender.backgroundColor = [[IMESkin shared].accent colorWithAlphaComponent:0.28];
 }
 
 - (void)modeTouchCancel:(UIButton *)sender {
@@ -757,31 +740,12 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 
 - (void)tapMode:(UIButton *)sender {
     [self cancelModeHold];
-    if (self.modeHoldConfirmed) {
-        self.modeHoldConfirmed = NO;
-        return;
-    }
+    self.modeHoldConfirmed = NO;
+    [self clearModePending];
+    [self hideModeToast];
     NSInteger idx = sender.tag - 3000;
+    [self performModeAction:idx];
     [self rebuildModeBar];
-    if (self.modePendingIndex == idx) {
-        [self clearModePending];
-        [self hideModeToast];
-        [self performModeAction:idx];
-    } else {
-        self.modePendingIndex = idx;
-        [self rebuildModeBar];
-        [self showModeToast:@"再点一次或长按切换"];
-        __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            KeyboardViewController *strongSelf = weakSelf;
-            if (strongSelf && strongSelf.modePendingIndex == idx) {
-                [strongSelf clearModePending];
-                [strongSelf hideModeToast];
-                [strongSelf rebuildModeBar];
-            }
-        });
-    }
 }
 
 - (void)clearModePending {
@@ -2783,7 +2747,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
     if (self.mode == IMEKeyboardModeNumbers) {
         NSArray *r1 = @[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"0"];
         NSArray *r2 = @[@"-", @"/", @":", @";", @"(", @")", @"¥", @"&", @"@", @"\""];
-        NSArray *r3 = @[@"符号", @".", @",", @"?", @"!", @"'", @"删除"];
+        NSArray *r3 = @[@"九键", @".", @",", @"?", @"!", @"'", @"删除"];
         [self drawRow:r1 y:topGap rowH:rowH indent:0 specials:nil];
         [self drawRow:r2 y:topGap + rowH + gap rowH:rowH indent:0 specials:nil];
         [self drawRow:r3 y:topGap + 2*(rowH + gap) rowH:rowH indent:0 specials:@[@(6)]];
@@ -3013,12 +2977,27 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         [self rebuildKeys];
         return;
     }
+    if ([t isEqualToString:@"九键"]) {
+        // 数字面板一键回九键拼音，不需要任何二次确认
+        [self setMode:self.lastChineseMode ?: IMEKeyboardModeChinese9];
+        return;
+    }
     if ([t isEqualToString:@"符号"] || [t isEqualToString:@"数字"]) {
         [self setMode:[t isEqualToString:@"符号"] ? IMEKeyboardModeSymbols : IMEKeyboardModeNumbers];
         return;
     }
     if ([t isEqualToString:@"1 标点"]) {
         [self setMode:IMEKeyboardModeSymbols];
+        return;
+    }
+
+    // 数字面板 / 符号面板 / 纯数字九键：按什么键立刻上什么字，一眼不等、不做候选截取
+    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols ||
+        self.mode == IMEKeyboardModeNumeric9) {
+        if (self.phraseEditMode) [self appendPhraseEditText:t];
+        else [self.textDocumentProxy insertText:t];
+        [self resetRecentSentence];
+        [self reloadPredictions];
         return;
     }
 
@@ -3033,7 +3012,7 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 
     // 数字直选候选（九键的数字用于拼音输入，改由长按数字选词）
     if (self.candidates.count > 0 && self.mode != IMEKeyboardModeChinese9 &&
-        self.mode != IMEKeyboardModeNumeric9 &&
+        self.mode != IMEKeyboardModeNumeric9 && self.mode != IMEKeyboardModeNumbers &&
         t.length == 1 && [t characterAtIndex:0] >= '1' && [t characterAtIndex:0] <= '9') {
         NSInteger idx = (NSInteger)([t characterAtIndex:0] - '1');
         if (idx < (NSInteger)self.candidates.count) {
@@ -3048,15 +3027,6 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
             [self typeT9Digit:[t substringToIndex:1]];
             return;
         }
-    }
-
-    if (self.mode == IMEKeyboardModeNumbers || self.mode == IMEKeyboardModeSymbols ||
-        self.mode == IMEKeyboardModeNumeric9) {
-        if (self.phraseEditMode) [self appendPhraseEditText:t];
-        else [self.textDocumentProxy insertText:t];
-        [self resetRecentSentence];
-        [self reloadPredictions];
-        return;
     }
 
     if (t.length == 1 && (([t characterAtIndex:0] >= 'a' && [t characterAtIndex:0] <= 'z') ||
