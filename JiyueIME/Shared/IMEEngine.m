@@ -204,6 +204,48 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
     return parts[len];
 }
 
+/* 九键数字键对应的字母 + 常见英文/字母词表：九键中文下打字母（QQ / WX / ok…）
+   必须直接给出英文字母候选，不能把按键数字原样塞进拼写区、也不能只给不相干的汉字。 */
+static const char *imeT9LettersOf(char d) {
+    switch (d) {
+        case '2': return "abc";
+        case '3': return "def";
+        case '4': return "ghi";
+        case '5': return "jkl";
+        case '6': return "mno";
+        case '7': return "pqrs";
+        case '8': return "tuv";
+        case '9': return "wxyz";
+        default: return "";
+    }
+}
+
+static char imeT9LetterToDigit(char c) {
+    if (c >= 'a' && c <= 'c') return '2';
+    if (c >= 'd' && c <= 'f') return '3';
+    if (c >= 'g' && c <= 'i') return '4';
+    if (c >= 'j' && c <= 'l') return '5';
+    if (c >= 'm' && c <= 'o') return '6';
+    if (c >= 'p' && c <= 's') return '7';
+    if (c >= 't' && c <= 'v') return '8';
+    if (c >= 'w' && c <= 'z') return '9';
+    return 0;
+}
+
+static NSArray<NSString *> *imeLatinTokenList(void) {
+    static NSArray<NSString *> *toks = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 高频字母词排前面（qq 置顶），其余按字母序补齐
+        toks = @[@"qq", @"wx", @"ok", @"app", @"tv", @"vip", @"vx", @"ai", @"ip", @"id",
+                 @"gg", @"mm", @"dd", @"pp", @"tt", @"yy", @"zz", @"xx", @"cpu", @"gpu",
+                 @"bug", @"wifi", @"lol", @"yyds", @"xswl", @"awsl", @"pk", @"vs", @"mv",
+                 @"pc", @"ppt", @"sms", @"gps", @"nfc", @"usb", @"sim", @"diy", @"kfc",
+                 @"wb", @"tb", @"jd", @"pdd", @"zfb", @"pyq", @"em"]; 
+    });
+    return toks;
+}
+
 @implementation IMEEngine
 
 + (instancetype)shared {
@@ -911,9 +953,12 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
         if (!keyC || strlen(keyC) == 0) continue;
         int level = imeMatchLevel(keyC, "", inC);
         if (level == 0) continue;
-        double score = 1860000000.0 + (double)rec.seq * 0.01
-                     + (double)MIN(rec.hits, 100) * 0.1
-                     + (level == 3 ? 500000.0 : 0.0);
+        // 整句记忆只有整串命中才置顶；只是前缀命中的记忆压到完整单字（1.5e9）之下，
+        // 绝不能因为以前打过一句话，就把「你 / 我」这些单字和常用词挤出候选栏
+        if (level == 1) continue;
+        double score = (level == 3 ? 2005000000.0 : 1460000000.0)
+                     + (double)rec.seq * 0.01
+                     + (double)MIN(rec.hits, 100) * 0.1;
         [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
         if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
@@ -950,7 +995,12 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
             level = imeMatchLevel(flat.UTF8String, initials.UTF8String, inC);
         }
         if (level == 0) continue;
-        double score = 2000000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
+        // 选词记忆：整串精确命中才置顶；前缀命中压到完整单字之下；只对首字母的命中沉底，
+        // 避免「以前选过 哪些/你们」把输入 ni 时的 你/呢/泥 全挤没
+        double score;
+        if (level == 3) score = 2050000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
+        else if (level == 2) score = 1470000000.0 + (double)rec.seq * 0.001;
+        else score = 300000000.0;
         [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
     }
 
@@ -999,6 +1049,21 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
             score = 90000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
         [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
+    }
+
+    // 2.4) 英文字母候选：九键数字串（77 → QQ / qq / PP…）或拼不成拼音的字母串（qq → QQ / qq）
+    //      拼音能完整切分时排在中文之后；切不出拼音（纯字母缩写）时直接排最前
+    BOOL inputParsedAsPinyin = ([self displaySyllablesForInput:input t9Mode:t9Mode].count > 0);
+    NSArray<NSString *> *latinCands = t9Mode
+        ? [self latinCandidatesForT9Digits:input limit:12]
+        : [self latinCandidatesForLetterInput:input limit:4];
+    if (latinCands.count) {
+        double base = inputParsedAsPinyin ? 1320000000.0 : 1660000000.0;
+        NSInteger li = 0;
+        for (NSString *lw in latinCands) {
+            [items addObject:@{@"w": lw, @"s": @(base - (double)li * 1000.0), @"exact": @1}];
+            li++;
+        }
     }
 
     // 2.5) 音节实时组词：只保留有二元搭配语料支撑的组合，放在完整词之后
@@ -1359,6 +1424,82 @@ static NSArray<NSString *> *imeSyllableDP(NSString *raw,
 
 - (void)flush {
     [[IMEStore shared] flush];
+}
+
+- (NSArray<NSString *> *)latinCandidatesForT9Digits:(NSString *)digits limit:(NSInteger)limit {
+    if (digits.length == 0 || limit <= 0) return @[];
+    for (NSUInteger i = 0; i < digits.length; i++) {
+        unichar c = [digits characterAtIndex:i];
+        if (c < '2' || c > '9') return @[];
+    }
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:(NSUInteger)limit];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    // 常见字母词优先（77 → QQ/qq、99 → WX/wx、65 → OK/ok…）
+    for (NSString *tok in imeLatinTokenList()) {
+        NSMutableString *t9 = [NSMutableString string];
+        for (NSUInteger i = 0; i < tok.length; i++) {
+            char d = imeT9LetterToDigit((char)[tok characterAtIndex:i]);
+            if (!d) { [t9 setString:@""]; break; }
+            [t9 appendFormat:@"%c", d];
+        }
+        if (![t9 isEqualToString:digits]) continue;
+        for (NSString *v in @[tok.uppercaseString, tok]) {
+            if ([seen containsObject:v]) continue;
+            [seen addObject:v];
+            [out addObject:v];
+            if ((NSInteger)out.count >= limit) return out;
+        }
+    }
+    // 2~3 位纯数字：把能组成的字母串都摊开（先同键重复，再按字母序），点一下就能上屏字母
+    if (digits.length >= 2 && digits.length <= 3) {
+        NSMutableArray<NSString *> *legs = [NSMutableArray array];
+        for (NSUInteger i = 0; i < digits.length; i++) {
+            [legs addObject:[NSString stringWithUTF8String:imeT9LettersOf((char)[digits characterAtIndex:i])]];
+        }
+        NSMutableArray<NSString *> *combos = [NSMutableArray arrayWithObject:@""];
+        for (NSString *leg in legs) {
+            NSMutableArray<NSString *> *next = [NSMutableArray array];
+            for (NSString *pre in combos) {
+                for (NSUInteger k = 0; k < leg.length; k++) {
+                    unichar ch = [leg characterAtIndex:k];
+                    [next addObject:[pre stringByAppendingFormat:@"%C", ch]];
+                }
+            }
+            combos = next;
+        }
+        [combos sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            // 同字母重复（qq / pp / rr / ss）排前，其余字母序
+            BOOL ra = (a.length >= 2 && [[a substringToIndex:1] isEqualToString:[a substringWithRange:NSMakeRange(1, 1)]]);
+            BOOL rb = (b.length >= 2 && [[b substringToIndex:1] isEqualToString:[b substringWithRange:NSMakeRange(1, 1)]]);
+            if (ra != rb) return ra ? NSOrderedAscending : NSOrderedDescending;
+            return [a compare:b];
+        }];
+        for (NSString *c in combos) {
+            for (NSString *v in @[c.uppercaseString, c]) {
+                if ([seen containsObject:v]) continue;
+                [seen addObject:v];
+                [out addObject:v];
+                if ((NSInteger)out.count >= limit) return out;
+            }
+        }
+    }
+    return out;
+}
+
+- (NSArray<NSString *> *)latinCandidatesForLetterInput:(NSString *)raw limit:(NSInteger)limit {
+    NSString *s = imeNormalizeInput(raw ?: @"");
+    if (s.length == 0 || limit <= 0) return @[];
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < 'a' || c > 'z') return @[];
+    }
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithObject:s.uppercaseString];
+    [out addObject:s];
+    NSString *cap = [s stringByReplacingCharactersInRange:NSMakeRange(0, 1)
+                                              withString:[[s substringToIndex:1] uppercaseString]];
+    if (cap.length && ![out containsObject:cap]) [out addObject:cap];
+    if ((NSInteger)out.count > limit) [out removeObjectsInRange:NSMakeRange((NSUInteger)limit, (NSUInteger)out.count - (NSUInteger)limit)];
+    return out;
 }
 
 @end

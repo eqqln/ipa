@@ -1,6 +1,7 @@
 #import "KeyboardViewController.h"
 #import <objc/runtime.h>
 #import <math.h>
+#include <string.h>
 #import "IMEEngine.h"
 #import "IMEStore.h"
 #import "IMESkin.h"
@@ -125,6 +126,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 @property (nonatomic, strong) UIView *modeToast;
 @property (nonatomic, assign) NSInteger symbolCategoryIndex;
 @property (nonatomic, strong) UIView *symbolPanel;
+@property (nonatomic, strong) UIView *t9LetterPanel;
+@property (nonatomic, strong) NSTimer *voicePollTimer;
 @property (nonatomic, assign) BOOL syllableChipsOpen;
 @end
 
@@ -484,6 +487,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self.view setNeedsLayout];
+    [self pollVoiceHandoffResult];
+    [self startVoicePollIfNeeded];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -634,6 +639,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 - (void)setMode:(IMEKeyboardMode)mode {
     [self hideExpandedCandidates];
     [self hideAllSymbolsPanel];
+    [self hideT9LetterPanel];
     self.syllableChipsOpen = NO;
     if (mode == IMEKeyboardModeHandwriting || mode == IMEKeyboardModeVoice) {
         [self cancelVoice];
@@ -853,9 +859,29 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         NSInteger idx = MIN(self.selectedCandidateIndex, (NSInteger)self.candidates.count - 1);
         if (idx >= 0) preferred = [[IMEEngine shared] pinyinForWord:self.candidates[idx]] ?: @"";
     }
-    return [[IMEEngine shared] pinyinDisplayForInput:self.composing
-                                                 t9:t9
-                                     preferredPinyin:preferred];
+    NSString *disp = [[IMEEngine shared] pinyinDisplayForInput:self.composing
+                                                           t9:t9
+                                               preferredPinyin:preferred];
+    if (t9) {
+        // 九键中文：拼写区绝不出现数字。数字串切不出拼音时（如 77 → QQ/q q），
+        // 显示当前选中的字母候选；没有候选就不显示，绝不把 7/7 这种按键数字甩给用户
+        BOOL hasDigit = NO;
+        for (NSUInteger i = 0; i < disp.length; i++) {
+            unichar c = [disp characterAtIndex:i];
+            if (c >= '0' && c <= '9') { hasDigit = YES; break; }
+        }
+        if (hasDigit) {
+            NSString *top = self.candidates.count ? self.candidates[0] : @"";
+            BOOL ascii = top.length > 0;
+            for (NSUInteger i = 0; i < top.length && ascii; i++) {
+                unichar c = [top characterAtIndex:i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) ascii = NO;
+            }
+            if (ascii) return top;
+            return @"";
+        }
+    }
+    return disp;
 }
 
 - (void)layoutTopBar {
@@ -1557,6 +1583,11 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         [self.phraseEditorBar removeFromSuperview];
         self.phraseEditorBar = nil;
     }
+    // 关键：离开常用编辑面板时必须退出编辑态，否则 phraseEditMode 残留成「幽灵编辑态」——
+    // 之后点任何拼音候选都只会往看不见的 editingPhrases 里追加，输入框里一个字都不上屏
+    self.phraseEditMode = NO;
+    self.editingPhrases = nil;
+    self.editingPhraseIndex = -1;
 }
 
 - (void)hidePhraseEditor {
@@ -2091,6 +2122,96 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     [self tapCandidateAtIndex:(NSInteger)(c - 'a')];
 }
 
+- (void)hideT9LetterPanel {
+    if (self.t9LetterPanel) {
+        [self.t9LetterPanel removeFromSuperview];
+        self.t9LetterPanel = nil;
+    }
+}
+
+- (void)handleT9LetterLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    UIButton *b = (UIButton *)g.view;
+    NSString *title = b.currentTitle ?: @"";
+    if (title.length < 2) return;
+    unichar d = [title characterAtIndex:0];
+    if (d < '2' || d > '9') return;
+    static const char *map[] = {"", "", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"};
+    const char *letters = map[d - '0'];
+    [self hideT9LetterPanel];
+
+    UIView *overlay = [[UIView alloc] initWithFrame:self.view.bounds];
+    overlay.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(hideT9LetterPanel)];
+    [overlay addGestureRecognizer:tap];
+    [self.view addSubview:overlay];
+
+    IMESkin *sk = [IMESkin shared];
+    NSInteger n = (NSInteger)strlen(letters);
+    CGFloat bw = 40, gap = 6, side = 8;
+    CGFloat bwTotal = side * 2 + (n + 1) * bw + n * gap;
+    CGFloat bh = 40;
+    CGFloat wx = MIN(MAX(4, CGRectGetMidX([b convertRect:b.bounds toView:self.view]) - bwTotal / 2.0),
+                     CGRectGetWidth(self.view.bounds) - bwTotal - 4);
+    CGFloat wy = MAX(4, CGRectGetMinY([b convertRect:b.bounds toView:self.view]) - bh - 8);
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(wx, wy, bwTotal, bh)];
+    panel.backgroundColor = sk.keyboardBg;
+    panel.layer.cornerRadius = 9;
+    panel.layer.borderWidth = 1;
+    panel.layer.borderColor = [sk.separator CGColor];
+    panel.layer.shadowColor = [UIColor blackColor].CGColor;
+    panel.layer.shadowOpacity = 0.18;
+    panel.layer.shadowRadius = 8;
+    panel.layer.shadowOffset = CGSizeMake(0, 3);
+    [overlay addSubview:panel];
+
+    NSMutableArray<NSString *> *items = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"数字%c", d]];
+    for (NSInteger i = 0; i < n; i++) [items addObject:[NSString stringWithFormat:@"%c", letters[i]]];
+    for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
+        UIButton *k = [UIButton buttonWithType:UIButtonTypeCustom];
+        k.frame = CGRectMake(side + i * (bw + gap), 4, bw, bh - 8);
+        NSString *t = items[i];
+        [k setTitle:t forState:UIControlStateNormal];
+        k.titleLabel.font = [UIFont boldSystemFontOfSize:(i == 0 ? 10.5 : 18)];
+        BOOL isDigit = (i == 0);
+        [k setTitleColor:isDigit ? sk.accent : [UIColor whiteColor] forState:UIControlStateNormal];
+        k.backgroundColor = isDigit ? [UIColor whiteColor] : sk.accent;
+        k.layer.cornerRadius = 6;
+        k.layer.borderWidth = isDigit ? 1 : 0;
+        k.layer.borderColor = [sk.accent CGColor];
+        objc_setAssociatedObject(k, "ime_t9pick", t, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [k addTarget:self action:@selector(tapT9LetterPick:) forControlEvents:UIControlEventTouchUpInside];
+        [panel addSubview:k];
+    }
+    self.t9LetterPanel = overlay;
+}
+
+- (void)tapT9LetterPick:(UIButton *)sender {
+    NSString *pick = objc_getAssociatedObject(sender, "ime_t9pick");
+    [self hideT9LetterPanel];
+    if (pick.length == 0) return;
+    unichar c = [pick characterAtIndex:0];
+    if (c >= 'a' && c <= 'z') {
+        // 字母输入：追加到字母串（之前如果是数字串则改为字母输入），候选直接出 QQ / qq
+        BOOL hasDigit = NO;
+        for (NSUInteger i = 0; i < self.composing.length; i++) {
+            unichar x = [self.composing characterAtIndex:i];
+            if (x >= '0' && x <= '9') { hasDigit = YES; break; }
+        }
+        if (hasDigit) self.composing = @"";
+        self.composing = [self.composing stringByAppendingFormat:@"%C", c];
+        self.candidateSource = IMECandidateSourcePinyin;
+        [self reloadCandidates];
+        [self reloadPredictions];
+        return;
+    }
+    if (c >= '2' && c <= '9') {
+        // 主动点「数字X」才进入数字拼音输入
+        [self typeT9Digit:[NSString stringWithFormat:@"%C", c]];
+    }
+}
+
 - (void)handleT9DigitLongPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     UIButton *b = (UIButton *)g.view;
@@ -2140,14 +2261,19 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 - (void)commitCandidate:(NSString *)word {
     if (self.phraseEditMode && self.editingPhrases) {
         NSInteger idx = self.editingPhraseIndex;
-        self.composing = @"";
-        self.candidateSource = IMECandidateSourceNone;
-        self.abcSelectMode = NO;
         if (idx >= 0 && idx < (NSInteger)self.editingPhrases.count) {
+            self.composing = @"";
+            self.candidateSource = IMECandidateSourceNone;
+            self.abcSelectMode = NO;
             [self appendPhraseEditText:word];
+            [self reloadCandidates];
+            return;
         }
-        [self reloadCandidates];
-        return;
+        // 编辑行已不存在（幽灵状态残留）：清掉状态，继续走正常上屏，绝不吞掉候选
+        self.phraseEditMode = NO;
+        self.editingPhrases = nil;
+        self.editingPhraseIndex = -1;
+        [self hidePhraseEditor];
     }
     [self hideExpandedCandidates];
     // 逐音节自选：点顶栏 hui 挑「回」后，自动消耗 hui 按键并跳到 lai 的同音字列表
@@ -2296,11 +2422,71 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     };
     [IMEVoiceRecorder shared].onFinish = ^(NSString *text, NSString *errMsg) {
         weak.voiceRecording = NO;
-        weak.voiceText = text ?: @"";
+        if (text.length) {
+            weak.voiceText = text;
+            [weak updateVoiceUI];
+            return;
+        }
+        weak.voiceText = @"";
+        // 键盘扩展内没识别出来：把刚录到的音频交给宿主 App 识别（App 内授权/离线/在线都稳）
+        NSData *audio = [IMEVoiceRecorder shared].lastAudioData;
+        if (errMsg.length && audio.length > 2048 && weak.hasFullAccess) {
+            NSString *token = [IMEVoiceBridge beginHandoffWithAudio:audio];
+            if (token.length) {
+                [[NSUserDefaults standardUserDefaults] setObject:token forKey:@"imeVoiceHandoffToken"];
+                [[NSUserDefaults standardUserDefaults] synchronize];
+                [weak updateVoiceUI];
+                weak.voiceStatusLabel.text = @"已把录音交给极跃 App 识别，识别完切回这里点「上屏」";
+                weak.voiceTextLabel.text = @"正在跳转到「极跃输入法」App 识别…";
+                [weak openURLFromKeyboard:[NSURL URLWithString:[NSString stringWithFormat:@"jiyueime://voice?token=%@", token]]];
+                [weak startVoicePollIfNeeded];
+                return;
+            }
+        }
         [weak updateVoiceUI];
-        if (errMsg.length) weak.voiceStatusLabel.text = errMsg;
+        if (errMsg.length && weak.voiceStatusLabel) weak.voiceStatusLabel.text = errMsg;
     };
     [[IMEVoiceRecorder shared] start];
+}
+
+- (void)openURLFromKeyboard:(NSURL *)url {
+    // 键盘扩展没有 UIApplication.sharedApplication，沿响应链调用 UIApplication 的 openURL:
+    SEL sel = NSSelectorFromString(@"openURL:");
+    UIResponder *r = self;
+    while (r) {
+        if ([r respondsToSelector:sel]) {
+            [r performSelector:sel withObject:url];
+            return;
+        }
+        r = [r nextResponder];
+    }
+}
+
+- (void)pollVoiceHandoffResult {
+    NSString *token = [[NSUserDefaults standardUserDefaults] stringForKey:@"imeVoiceHandoffToken"];
+    if (token.length == 0) return;
+    NSString *text = [IMEVoiceBridge takeResultForToken:token];
+    if (text.length == 0) return;
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"imeVoiceHandoffToken"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    self.voiceText = text;
+    [self updateVoiceUI];
+    if (self.voiceStatusLabel) self.voiceStatusLabel.text = @"App 识别完成，点「上屏」插入";
+}
+
+- (void)startVoicePollIfNeeded {
+    NSString *token = [[NSUserDefaults standardUserDefaults] stringForKey:@"imeVoiceHandoffToken"];
+    if (token.length == 0) return;
+    if (self.voicePollTimer) return;
+    __weak typeof(self) weakSelf = self;
+    self.voicePollTimer = [NSTimer scheduledTimerWithTimeInterval:0.9 repeats:YES block:^(NSTimer *t) {
+        [weakSelf pollVoiceHandoffResult];
+        NSString *tk = [[NSUserDefaults standardUserDefaults] stringForKey:@"imeVoiceHandoffToken"];
+        if (tk.length == 0) {
+            [t invalidate];
+            weakSelf.voicePollTimer = nil;
+        }
+    }];
 }
 
 - (void)stopVoice {
@@ -2380,10 +2566,12 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         }
     } else if (self.mode == IMEKeyboardModeChinese9 && title.length > 1) {
         unichar c = [title characterAtIndex:0];
-        if (c >= '1' && c <= '9') {
+        if (c >= '2' && c <= '9') {
+            // 长按 2~9 键：弹出该键的字母（p q r s）和数字本身，选字母就输入英文字母
+            // （QQ / WX / ok…），真正做到「按字母出字母，只有主动选数字才出数字」
             UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                                                            action:@selector(handleT9DigitLongPress:)];
-            lp.minimumPressDuration = 0.45;
+                                                                                            action:@selector(handleT9LetterLongPress:)];
+            lp.minimumPressDuration = 0.38;
             [b addGestureRecognizer:lp];
         }
     }
@@ -2828,6 +3016,11 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 }
 
 - (void)typeT9Digit:(NSString *)digit {
+    // 已经是字母串（长按选的 QQ 等）时再按数字键：从新数字开始走九键拼音，避免 qq7 这种混合串
+    if (self.composing.length > 0) {
+        unichar c0 = [self.composing characterAtIndex:0];
+        if (!(c0 >= '0' && c0 <= '9')) self.composing = @"";
+    }
     self.composing = [self.composing stringByAppendingString:digit];
     self.candidateSource = IMECandidateSourcePinyin;
     [self reloadCandidates];
@@ -2959,6 +3152,8 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self stopDeleteRepeat];
+    [self.voicePollTimer invalidate];
+    self.voicePollTimer = nil;
     [self cancelVoice];
     [[IMEStore shared] flush];
 }

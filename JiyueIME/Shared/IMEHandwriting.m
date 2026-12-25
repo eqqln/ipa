@@ -77,8 +77,23 @@ static void imeRenderGlyphInk(CTFontRef font, NSString *ch, CGContextRef bmp, ui
     if (!font || !bmp || !raw) return;
     CGContextSetGrayFillColor(bmp, 1.0, 1.0);
     CGContextFillRect(bmp, CGRectMake(0, 0, (CGFloat)hi, (CGFloat)hi));
-    NSDictionary *attr = @{(__bridge NSString *)kCTFontAttributeName: (__bridge id)font};
+    // 逐字确认字体真的含这个字形：系统字体名带 CJK 回退不确定时用 CTFontCreateForString 找字形字体，
+    // 否则 3500 个模板全是同一个「豆腐块」，识别结果永远是随便几个高频字（识别率极低）
+    CTFontRef useFont = font;
+    CTFontRef fbFont = NULL;
+    UniChar ubuf[2] = {0, 0};
+    CGGlyph gbuf[2] = {0, 0};
+    CFIndex ulen = MIN((CFIndex)2, (CFIndex)ch.length);
+    if (ulen > 0) [ch getCharacters:ubuf range:NSMakeRange(0, (NSUInteger)ulen)];
+    BOOL hasGlyph = (ulen > 0) && CTFontGetGlyphsForCharacters(font, ubuf, gbuf, ulen) && gbuf[0] != 0;
+    if (!hasGlyph) {
+        fbFont = CTFontCreateForString(font, (__bridge CFStringRef)ch,
+                                       CFRangeMake(0, CFStringGetLength((__bridge CFStringRef)ch)));
+        if (fbFont) useFont = fbFont;
+    }
+    NSDictionary *attr = @{(__bridge NSString *)kCTFontAttributeName: (__bridge id)useFont};
     NSAttributedString *as = [[NSAttributedString alloc] initWithString:ch attributes:attr];
+    if (fbFont) { CFRelease(fbFont); fbFont = NULL; }
     CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
     if (!line) return;
     CGRect tb = CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds);
@@ -239,7 +254,8 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         @synchronized (self) { self.templates = @[]; }
         return;
     }
-    UIFont *uf = [UIFont systemFontOfSize:(CGFloat)hi * 0.78 weight:UIFontWeightRegular];
+    UIFont *uf = [UIFont fontWithName:@"PingFangSC-Regular" size:(CGFloat)hi * 0.78];
+    if (!uf) uf = [UIFont systemFontOfSize:(CGFloat)hi * 0.78 weight:UIFontWeightRegular];
     CTFontRef font = CTFontCreateWithName((__bridge CFStringRef)uf.fontName, (CGFloat)hi * 0.78, NULL);
     for (NSInteger ci = 0; ci < cap; ci++) {
         NSString *ch = chars[ci];
@@ -309,9 +325,9 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
         double sim = MAX(0.0, MIN(1.0, dot));
         // 墨量差：区分「一 / 二 / 三」「大 / 太」这类笔画数不同的字
         double density = fabs((double)uCount - (double)tCount) / (double)MAX(MAX(uCount, tCount), (NSInteger)1);
-        double freqBonus = ti < 300 ? 0.06 * (1.0 - (double)ti / 300.0) : 0.0;
+        double freqBonus = ti < 300 ? 0.02 * (1.0 - (double)ti / 300.0) : 0.0;
         double score = (a / (double)G) * 2.2 + (b / (double)G) * 1.9
-                     + (1.0 - sim) * 1.5 + (1.0 - iou) * 0.5
+                     + (1.0 - sim) * 2.0 + (1.0 - iou) * 0.5
                      + density * 0.7 - freqBonus;
         [scored addObject:@{@"c": tpl[@"ch"], @"s": @(score)}];
     }

@@ -1,6 +1,7 @@
 #import "IMEVoice.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
+#import <UIKit/UIKit.h>
 
 @interface IMEVoiceRecorder ()
 @property (nonatomic, strong) AVAudioEngine *engine;
@@ -13,6 +14,11 @@
 @property (nonatomic, assign) BOOL onDeviceAttempt;
 @property (nonatomic, assign) BOOL finishedNotified;
 @property (nonatomic, assign) NSInteger attemptId;
+@property (nonatomic, strong) AVAudioFile *audioFile;
+@property (nonatomic, strong) NSURL *audioFileURL;
+@property (nonatomic, strong, readwrite) NSData *lastAudioData;
+@property (nonatomic, assign) BOOL localSupported;
+@property (nonatomic, assign) BOOL triedOnline;
 @end
 
 static NSString *imeVoiceErrorMessage(NSError *error) {
@@ -47,7 +53,14 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
 }
 
 - (void)start {
-    [self startWithOnDevice:NO];
+    // 优先本机离线识别：不依赖 Apple 服务器（国内网络经常连不上），失败再切在线
+    BOOL local = NO;
+    if (@available(iOS 13.0, *)) {
+        SFSpeechRecognizer *probe = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:@"zh-CN"]];
+        local = probe.supportsOnDeviceRecognition;
+    }
+    self.triedOnline = NO;
+    [self startWithOnDevice:local];
 }
 
 - (void)startWithOnDevice:(BOOL)onDevice {
@@ -65,6 +78,7 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
     self.finishedNotified = NO;
     self.onDeviceAttempt = onDevice;
     self.lastText = @"";
+    self.lastAudioData = nil;
     NSInteger attempt = ++self.attemptId;
 
     // 中文优先；识别器必须按会话现建，避免键盘扩展常驻后 recognizer 失效
@@ -75,6 +89,7 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
     }
     BOOL supportsLocal = NO;
     if (@available(iOS 13.0, *)) supportsLocal = rec.supportsOnDeviceRecognition;
+    self.localSupported = supportsLocal;
     if (onDevice) {
         if (!supportsLocal) {
             [self finishWithText:@"" message:@"本机离线识别不可用，请检查网络后重试"];
@@ -156,9 +171,39 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
         [self finishWithText:@"" message:@"未检测到可用麦克风，请检查麦克风权限后重试"];
         return;
     }
+    // 同时把音频落盘：扩展内识别失败时把这段录音交给宿主 App 识别
+    NSString *cafPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"jiyue_voice_rec.caf"];
+    [[NSFileManager defaultManager] removeItemAtPath:cafPath error:nil];
+    self.audioFileURL = [NSURL fileURLWithPath:cafPath];
+    NSError *afErr = nil;
+    @try {
+        NSDictionary *afSettings = fmt.settings;
+        if (afSettings.count == 0) {
+            afSettings = @{AVFormatIDKey: @(kAudioFormatLinearPCM),
+                           AVSampleRateKey: @(fmt.sampleRate),
+                           AVNumberOfChannelsKey: @(MAX((NSInteger)1, (NSInteger)fmt.channelCount)),
+                           AVLinearPCMBitDepthKey: @16,
+                           AVLinearPCMIsFloatKey: @NO,
+                           AVLinearPCMIsBigEndianKey: @NO};
+        }
+        self.audioFile = [[AVAudioFile alloc] initForWriting:self.audioFileURL
+                                                   settings:afSettings
+                                               commonFormat:fmt.commonFormat
+                                                  interleaved:fmt.isInterleaved
+                                                        error:&afErr];
+    } @catch (NSException *e) {
+        self.audioFile = nil;
+    }
+    AVAudioFile *af = self.audioFile;
     __weak typeof(self) weak = self;
     [node installTapOnBus:0 bufferSize:1024 format:fmt block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-        if (buffer && buffer.frameLength > 0) [req appendAudioPCMBuffer:buffer];
+        if (buffer && buffer.frameLength > 0) {
+            [req appendAudioPCMBuffer:buffer];
+            if (af) {
+                NSError *we = nil;
+                @try { [af writeFromBuffer:buffer error:&we]; } @catch (NSException *e) {}
+            }
+        }
     }];
 
     NSError *err = nil;
@@ -186,17 +231,28 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
             }
             BOOL isFinal = (result && result.isFinal) || error != nil;
             if (!isFinal) return;
-            // 在线识别失败（无语音/网络/重试）→ 自动切本机离线识别再试一次
-            if (error && !ss.finishing && !ss.onDeviceAttempt) {
+            // 识别失败无缝换通道：本机离线失败 → 在线；在线失败 → 本机离线（各试一次）
+            if (error && !ss.finishing && ss.lastText.length == 0) {
                 NSString *desc = error.localizedDescription ?: @"";
                 BOOL retry = (error.code == 1101 || error.code == 1110 || error.code == 203 ||
                               [desc rangeOfString:@"No speech" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                               [desc rangeOfString:@"network" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                              [desc rangeOfString:@"Retry" options:NSCaseInsensitiveSearch].location != NSNotFound);
-                if (retry && supportsLocal && ss.lastText.length == 0) {
-                    [ss cleanup];
-                    [ss startWithOnDevice:YES];
-                    return;
+                              [desc rangeOfString:@"Retry" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                              ss.onDeviceAttempt);
+                if (retry) {
+                    if (ss.onDeviceAttempt && !ss.triedOnline) {
+                        SFSpeechRecognizer *probe = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:@"zh-CN"]];
+                        if (probe.isAvailable) {
+                            ss.triedOnline = YES;
+                            [ss cleanup];
+                            [ss startWithOnDevice:NO];
+                            return;
+                        }
+                    } else if (!ss.onDeviceAttempt && ss.localSupported) {
+                        [ss cleanup];
+                        [ss startWithOnDevice:YES];
+                        return;
+                    }
                 }
             }
             NSString *msg = nil;
@@ -228,6 +284,11 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
     [self.task cancel];
     [self cleanup];
     self.lastText = @"";
+    self.lastAudioData = nil;
+    if (self.audioFileURL) {
+        [[NSFileManager defaultManager] removeItemAtURL:self.audioFileURL error:nil];
+        self.audioFileURL = nil;
+    }
 }
 
 - (void)finishWithText:(NSString *)text message:(NSString *)message {
@@ -235,7 +296,15 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
     self.finishedNotified = YES;
     self.lastText = text ?: @"";
     [self cleanup];
+    if (self.lastText.length == 0) [self captureAudioData];
     if (self.onFinish) self.onFinish(self.lastText ?: @"", message);
+}
+
+- (void)captureAudioData {
+    if (!self.audioFileURL) return;
+    NSData *d = [NSData dataWithContentsOfURL:self.audioFileURL];
+    if (d.length > 2048) self.lastAudioData = d;
+    self.audioFileURL = nil;
 }
 
 - (void)cleanup {
@@ -246,11 +315,132 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
         [self.engine stop];
         self.engine = nil;
     }
+    self.audioFile = nil;
     self.request = nil;
     self.task = nil;
     [[AVAudioSession sharedInstance] setActive:NO
                                    withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
                                          error:nil];
+}
+
+@end
+
+#pragma mark - 语音交接（键盘扩展 ↔ 宿主 App）
+
+static NSString *const kIMEVoiceAudioType = @"com.jiyue.voice.audio";
+static NSString *const kIMEVoiceTokenType = @"com.jiyue.voice.token";
+static NSString *const kIMEVoiceResultTextType = @"com.jiyue.voice.result.text";
+static NSString *const kIMEVoiceResultTokenType = @"com.jiyue.voice.result.token";
+
+static SFSpeechRecognizer *gVBRecognizer = nil;
+static SFSpeechRecognitionTask *gVBRecTask = nil;
+
+static void imeVBRecognizeFile(NSURL *fileURL, BOOL preferLocal, void (^done)(NSString *text, NSString *errMsg)) {
+    SFSpeechRecognizer *rec = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:@"zh-CN"]];
+    if (!rec) { done(nil, @"中文语音识别不可用"); return; }
+    BOOL effLocal = NO;
+    if (@available(iOS 13.0, *)) effLocal = preferLocal && rec.supportsOnDeviceRecognition;
+    if (!effLocal && !rec.isAvailable) {
+        done(nil, @"语音识别服务暂不可用，请检查网络后重试");
+        return;
+    }
+    SFSpeechURLRecognitionRequest *req = [[SFSpeechURLRecognitionRequest alloc] initWithURL:fileURL];
+    req.shouldReportPartialResults = YES;
+    if ([req respondsToSelector:@selector(setTaskHint:)]) req.taskHint = SFSpeechRecognitionTaskHintDictation;
+    if ([req respondsToSelector:@selector(setAddsPunctuation:)]) req.addsPunctuation = YES;
+    if (@available(iOS 13.0, *)) req.requiresOnDeviceRecognition = effLocal;
+    gVBRecognizer = rec;
+    __block BOOL doneOnce = NO;
+    __block NSString *latest = @"";
+    gVBRecTask = [rec recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult * _Nullable result, NSError * _Nullable error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (doneOnce) return;
+            if (result) {
+                NSString *t = result.bestTranscription.formattedString ?: @"";
+                if (t.length) latest = t;
+            }
+            BOOL finalNow = (result.isFinal) || (error != nil);
+            if (!finalNow) return;
+            if (latest.length) { doneOnce = YES; done(latest, nil); return; }
+            if (error && effLocal) {
+                // 本机离线失败（缺离线包/无语音）→ 在线再试一次
+                doneOnce = YES;
+                imeVBRecognizeFile(fileURL, NO, done);
+                return;
+            }
+            doneOnce = YES;
+            done(nil, error ? (error.localizedDescription ?: @"语音识别失败") : @"没听清声音");
+        });
+    }];
+}
+
+@implementation IMEVoiceBridge
+
++ (NSString *)beginHandoffWithAudio:(NSData *)audio {
+    if (audio.length == 0) return @"";
+    NSString *token = [[NSUUID UUID] UUIDString];
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    [pb setData:audio forPasteboardType:kIMEVoiceAudioType];
+    [pb setData:[token dataUsingEncoding:NSUTF8StringEncoding] forPasteboardType:kIMEVoiceTokenType];
+    return token;
+}
+
++ (NSString *)takeResultForToken:(NSString *)token {
+    if (token.length == 0) return @"";
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    NSData *td = [pb dataForPasteboardType:kIMEVoiceResultTokenType];
+    NSString *rt = td.length ? [[NSString alloc] initWithData:td encoding:NSUTF8StringEncoding] : @"";
+    if (![rt isEqualToString:token]) return @"";
+    NSData *txt = [pb dataForPasteboardType:kIMEVoiceResultTextType];
+    if (txt.length == 0) return @"";
+    return [[NSString alloc] initWithData:txt encoding:NSUTF8StringEncoding] ?: @"";
+}
+
++ (void)handleURL:(NSURL *)url completion:(void (^)(NSString * _Nullable, NSString * _Nullable))completion {
+    if (!completion) return;
+    void (^work)(void) = ^{
+        UIPasteboard *pb = [UIPasteboard generalPasteboard];
+        NSData *audioData = [pb dataForPasteboardType:kIMEVoiceAudioType];
+        NSData *tokData = [pb dataForPasteboardType:kIMEVoiceTokenType];
+        NSString *token = tokData.length ? [[NSString alloc] initWithData:tokData encoding:NSUTF8StringEncoding] : @"";
+        if (token.length == 0 && url.query.length) {
+            for (NSString *kv in [url.query componentsSeparatedByString:@"&"]) {
+                if ([kv hasPrefix:@"token="]) { token = [kv substringFromIndex:6]; break; }
+            }
+        }
+        if (audioData.length == 0) {
+            completion(nil, @"没有收到录音，请回到键盘重新录一次");
+            return;
+        }
+        NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"jiyue_voice_in.caf"]];
+        NSError *we = nil;
+        if (![audioData writeToURL:tmp options:NSDataWritingAtomic error:&we]) {
+            completion(nil, @"录音写入失败，请重试");
+            return;
+        }
+        void (^run)(void) = ^{
+            if (gVBRecTask) { [gVBRecTask cancel]; gVBRecTask = nil; }
+            imeVBRecognizeFile(tmp, YES, ^(NSString *text, NSString *err) {
+                if (text.length) {
+                    UIPasteboard *p2 = [UIPasteboard generalPasteboard];
+                    [p2 setData:[text dataUsingEncoding:NSUTF8StringEncoding] forPasteboardType:kIMEVoiceResultTextType];
+                    [p2 setData:[(token ?: @"") dataUsingEncoding:NSUTF8StringEncoding] forPasteboardType:kIMEVoiceResultTokenType];
+                    completion(text, nil);
+                } else {
+                    completion(nil, err ?: @"没听清声音");
+                }
+            });
+        };
+        SFSpeechRecognizerAuthorizationStatus st = [SFSpeechRecognizer authorizationStatus];
+        if (st == SFSpeechRecognizerAuthorizationStatusAuthorized) { run(); return; }
+        [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus ns) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ns == SFSpeechRecognizerAuthorizationStatusAuthorized) run();
+                else completion(nil, @"请先在极跃输入法 App 里允许语音识别");
+            });
+        }];
+    };
+    if ([NSThread isMainThread]) work(); else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 @end
