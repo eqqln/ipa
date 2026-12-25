@@ -123,6 +123,10 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 @property (nonatomic, strong) NSArray<NSString *> *syllablePickKeys;
 @property (nonatomic, strong) NSArray<NSString *> *syllablePickPinyin;
 @property (nonatomic, assign) NSInteger modePendingIndex;
+// 九键右侧「数字」键二次确认（防误触）：第一次点亮提示，2.2 秒内再点一次才进数字面板
+@property (nonatomic, assign) NSInteger numberPendingToken;
+@property (nonatomic, weak) UIButton *numberPendingButton;
+@property (nonatomic, assign) BOOL numberConfirmed;
 @property (nonatomic, strong) UIView *modeToast;
 @property (nonatomic, assign) NSInteger symbolCategoryIndex;
 @property (nonatomic, strong) UIView *symbolPanel;
@@ -185,6 +189,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     self.modeHoldToken = 0;
     self.modeHoldConfirmed = NO;
     self.modePendingIndex = -1;
+    self.numberPendingToken = 0;
+    self.numberConfirmed = NO;
     self.syllablePickIndex = -1;
     self.syllablePickKeys = @[];
     self.syllablePickPinyin = @[];
@@ -649,6 +655,8 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 #pragma mark - 模式切换
 
 - (void)setMode:(IMEKeyboardMode)mode {
+    [self cancelNumberConfirm];
+    [self hideModeToast];
     [self hideExpandedCandidates];
     [self hideAllSymbolsPanel];
     [self hideT9LetterPanel];
@@ -723,6 +731,20 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 }
 
 #pragma mark - 模式栏：单击直接切换（不再需要二次确认）
+
+- (void)cancelNumberConfirm {
+    self.numberPendingToken += 1;
+    self.numberConfirmed = NO;
+    UIButton *b = self.numberPendingButton;
+    self.numberPendingButton = nil;
+    if (b) {
+        IMESkin *sk = [IMESkin shared];
+        b.backgroundColor = sk.specialKeyBg;
+        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
+        b.layer.borderWidth = 0;
+        b.layer.borderColor = [UIColor clearColor].CGColor;
+    }
+}
 
 - (void)cancelModeHold {
     self.modeHoldToken++;
@@ -2978,12 +3000,39 @@ static IMEBottomMetrics imeBottomMetrics(CGFloat W, CGFloat gap, CGFloat side) {
         return;
     }
     if ([t isEqualToString:@"九键"]) {
-        // 数字面板一键回九键拼音，不需要任何二次确认
+        // 数字面板 / 符号面板一键回九键拼音，不需要任何二次确认
         [self setMode:self.lastChineseMode ?: IMEKeyboardModeChinese9];
         return;
     }
-    if ([t isEqualToString:@"符号"] || [t isEqualToString:@"数字"]) {
-        [self setMode:[t isEqualToString:@"符号"] ? IMEKeyboardModeSymbols : IMEKeyboardModeNumbers];
+    if ([t isEqualToString:@"符号"]) {
+        [self setMode:IMEKeyboardModeSymbols];
+        return;
+    }
+    if ([t isEqualToString:@"数字"]) {
+        // 九键右侧「数字」：防误触，必须二次确认（第一次点亮并提示，2.2 秒内再点一次才进数字面板）
+        if (self.numberConfirmed && self.numberPendingButton == sender) {
+            [self cancelNumberConfirm];
+            [self setMode:IMEKeyboardModeNumbers];
+            return;
+        }
+        [self cancelNumberConfirm];
+        self.numberConfirmed = YES;
+        self.numberPendingButton = sender;
+        self.numberPendingToken += 1;
+        NSInteger token = self.numberPendingToken;
+        IMESkin *sk = [IMESkin shared];
+        sender.backgroundColor = [sk.accent colorWithAlphaComponent:0.30];
+        [sender setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        sender.layer.borderWidth = 1.5;
+        sender.layer.borderColor = [sk.accent CGColor];
+        [self showModeToast:@"再点一次「数字」进数字面板"];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            KeyboardViewController *ss = weakSelf;
+            if (!ss || ss.numberPendingToken != token) return;
+            [ss cancelNumberConfirm];
+        });
         return;
     }
     if ([t isEqualToString:@"1 标点"]) {
