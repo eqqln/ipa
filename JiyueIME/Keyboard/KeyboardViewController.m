@@ -1599,12 +1599,10 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         self.expandPanel = nil;
     }
     self.candidatesExpanded = NO;
-    if (self.phraseEditorBar) {
-        [self.phraseEditorBar removeFromSuperview];
-        self.phraseEditorBar = nil;
-    }
-    // 关键：离开常用编辑面板时必须退出编辑态，否则 phraseEditMode 残留成「幽灵编辑态」——
-    // 之后点任何拼音候选都只会往看不见的 editingPhrases 里追加，输入框里一个字都不上屏
+    // 编辑常用语句期间（phraseEditorBar 在）：这里只关展开面板/切模式，
+    // 草稿与编辑行必须保留，候选栏里的单字/词组/标点照常点进草稿
+    if (self.phraseEditorBar) return;
+    // 不在编辑态时清干净，避免 phraseEditMode 残留成「幽灵编辑态」
     self.phraseEditMode = NO;
     self.editingPhrases = nil;
     self.editingPhraseIndex = -1;
@@ -1851,74 +1849,71 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 
     IMESkin *sk = [IMESkin shared];
     CGFloat W = CGRectGetWidth(self.view.bounds);
-    CGFloat H = CGRectGetHeight(self.view.bounds);
-    CGFloat targetH = [self desiredKeyboardHeight];
-    CGFloat oy = MAX(0.0, H - targetH);
-    CGFloat ky = self.topBarHeight + self.candidateHeight + 1.0 + self.modeBarHeight;
-    CGFloat barH = MIN(MAX(96.0, ky), MAX(96.0, H - oy));
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, oy, W, barH)];
+    CGFloat topY = MAX(0.0, CGRectGetHeight(self.view.bounds) - [self desiredKeyboardHeight]);
+    // 关键：编辑条只盖「顶栏 + 整句栏」这一条，绝不压住候选栏、标点栏和键面。
+    // 编辑常用语句时，下面的候选栏（单字/词组）、符号/标点键、字母/九键、空格删除全都照常可用，
+    // 点候选 → appendPhraseEditText 直接写进当前草稿，不会再出现「点了没反应」。
+    CGFloat stripH = MAX(58.0, self.topBarHeight + self.sentenceBarHeight);
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, topY, W, stripH)];
     bar.backgroundColor = sk.keyboardBg;
     bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [self.view addSubview:bar];
     self.phraseEditorBar = bar;
 
-    // 第一行：标题 + 保存 / ＋新增 / 收起
-    CGFloat bw = 54, bh = 24, gap = 4;
-    UIButton *save = [UIButton buttonWithType:UIButtonTypeSystem];
-    save.frame = CGRectMake(W - 3 * (bw + gap) - 4, 2, bw, bh);
-    [save setTitle:@"保存" forState:UIControlStateNormal];
-    [save setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    save.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    save.backgroundColor = sk.accent;
-    save.layer.cornerRadius = 5;
-    [save addTarget:self action:@selector(saveCustomPhrases) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:save];
+    CGFloat rowH = MAX(18.0, (stripH - 3.0) / 3.0);
 
-    UIButton *add = [UIButton buttonWithType:UIButtonTypeSystem];
-    add.frame = CGRectMake(W - 2 * (bw + gap) - 4, 2, bw, bh);
-    [add setTitle:@"＋ 新增" forState:UIControlStateNormal];
-    [add setTitleColor:sk.accent forState:UIControlStateNormal];
-    add.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    add.backgroundColor = [UIColor whiteColor];
-    add.layer.cornerRadius = 5;
-    add.layer.borderWidth = 1;
-    add.layer.borderColor = [sk.accent CGColor];
-    [add addTarget:self action:@selector(addCustomPhraseRow) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:add];
-
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(W - (bw + gap) - 4, 2, bw, bh);
-    [close setTitle:@"收起 ▴" forState:UIControlStateNormal];
-    [close setTitleColor:sk.accent forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-    [close addTarget:self action:@selector(hidePhraseEditor) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:close];
-
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(10, 2, MAX(40, save.frame.origin.x - 16), bh)];
-    title.text = @"编辑常用语句 · 点「＋新增」后用下方键盘打字";
-    title.font = [UIFont boldSystemFontOfSize:10.5];
+    // 第一行：标题 + 保存 / ＋新增 / 完成 / 收起
+    CGFloat bw = 44, bgap = 3;
+    CGFloat bh = MAX(16.0, MIN(22.0, rowH - 2.0));
+    NSArray *titles = @[@"保存", @"＋新增", @"完成", @"收起"];
+    NSArray *sels = @[@"saveCustomPhrases", @"addCustomPhraseRow", @"finishPhraseEdit", @"hidePhraseEditor"];
+    for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+        CGFloat bx = W - ((CGFloat)titles.count - i) * (bw + bgap) - 2;
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(bx, 1, bw, bh);
+        [b setTitle:titles[i] forState:UIControlStateNormal];
+        BOOL accent = (i == 0 || i == 2);
+        [b setTitleColor:accent ? [UIColor whiteColor] : sk.accent forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+        b.backgroundColor = accent ? sk.accent : [UIColor whiteColor];
+        b.layer.cornerRadius = 4;
+        if (!accent) {
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = [sk.accent CGColor];
+        }
+        b.tag = 8200 + i;
+        [b addTarget:self action:NSSelectorFromString(sels[i]) forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:b];
+    }
+    CGFloat titleW = MAX(48.0, W - 4 * (bw + bgap) - 14);
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(8, 1, titleW, bh)];
+    title.text = @"编辑常用 · 下面候选/标点/键盘照常点选";
+    title.font = [UIFont boldSystemFontOfSize:10];
     title.textColor = [UIColor colorWithRed:0.42 green:0.46 blue:0.52 alpha:1.0];
     title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.65;
     [bar addSubview:title];
 
-    // 第二行：已存语句横向 chips，点选进入编辑，点 × 删除
-    UIScrollView *chips = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 28, W - 12, 22)];
+    // 第二行：已存语句 chips（点选进入编辑，点 × 删除）
+    UIScrollView *chips = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 1 + rowH, W - 12, rowH)];
     chips.showsHorizontalScrollIndicator = NO;
     [bar addSubview:chips];
     CGFloat cx = 0;
     if (keep.count == 0) {
-        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(4, 1, chips.bounds.size.width - 8, 20)];
-        empty.text = @"还没有自定义语句，点「＋新增」后用下方键盘直接打字录入";
-        empty.font = [UIFont systemFontOfSize:10.5];
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(4, 0, MAX(60, chips.bounds.size.width - 8), rowH)];
+        empty.text = @"还没有自定义语句：点「＋新增」，直接在下面键盘打字，点候选写入";
+        empty.font = [UIFont systemFontOfSize:10];
         empty.textColor = [UIColor colorWithRed:0.55 green:0.58 blue:0.63 alpha:1.0];
+        empty.adjustsFontSizeToFitWidth = YES;
+        empty.minimumScaleFactor = 0.6;
         [chips addSubview:empty];
     } else {
         for (NSInteger i = 0; i < (NSInteger)keep.count; i++) {
-            NSString *s = keep[i];
-            CGFloat cw = MIN(150.0, MAX(56.0, s.length * 14.0 + 32.0));
+            NSString *str = keep[i];
+            CGFloat cw = MIN(150.0, MAX(56.0, str.length * 13.0 + 34.0));
             UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
-            chip.frame = CGRectMake(cx, 1, cw, 20);
-            [chip setTitle:[NSString stringWithFormat:@"%ld.%@", (long)(i + 1), s]
+            chip.frame = CGRectMake(cx, 0, cw, MAX(16.0, rowH - 2.0));
+            [chip setTitle:[NSString stringWithFormat:@"%ld.%@", (long)(i + 1), str]
                   forState:UIControlStateNormal];
             chip.titleLabel.font = [UIFont systemFontOfSize:11];
             chip.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -1935,74 +1930,63 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
             [chips addSubview:chip];
 
             UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
-            del.frame = CGRectMake(cx + cw - 18, 1, 18, 20);
+            del.frame = CGRectMake(cx + cw - 18, 0, 18, MAX(16.0, rowH - 2.0));
             [del setTitle:@"×" forState:UIControlStateNormal];
             [del setTitleColor:[UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
-            del.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+            del.titleLabel.font = [UIFont boldSystemFontOfSize:12];
             del.backgroundColor = [UIColor clearColor];
             del.tag = 8100 + i;
             [del addTarget:self action:@selector(deleteCustomPhrase:) forControlEvents:UIControlEventTouchUpInside];
             [chips addSubview:del];
             cx += cw + 4;
         }
-        chips.contentSize = CGSizeMake(cx, 22);
+        chips.contentSize = CGSizeMake(cx, rowH);
     }
 
-    // 第三行：当前编辑行预览 + 完成按钮
-    UILabel *preview = [[UILabel alloc] initWithFrame:CGRectMake(8, 52, W - 68, 18)];
+    // 第三行：当前草稿预览 + 标点快捷键（点一下直接写进草稿）
+    CGFloat y3 = 1 + rowH * 2.0;
+    NSArray<NSString *> *puncs = @[@"，", @"。", @"？", @"！", @"、", @"…"];
+    CGFloat pw = 24, pgap = 2;
+    NSInteger pn = (NSInteger)puncs.count;
+    for (NSInteger i = 0; i < pn; i++) {
+        UIButton *pb = [UIButton buttonWithType:UIButtonTypeSystem];
+        pb.frame = CGRectMake(W - ((CGFloat)pn - i) * (pw + pgap) - 3, y3, pw, MAX(16.0, rowH - 2.0));
+        [pb setTitle:puncs[i] forState:UIControlStateNormal];
+        [pb setTitleColor:sk.accent forState:UIControlStateNormal];
+        pb.titleLabel.font = [UIFont systemFontOfSize:12.5];
+        pb.backgroundColor = [UIColor whiteColor];
+        pb.layer.cornerRadius = 4;
+        pb.layer.borderWidth = 1;
+        pb.layer.borderColor = [sk.separator CGColor];
+        objc_setAssociatedObject(pb, "ime_punc", puncs[i], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [pb addTarget:self action:@selector(tapPhrasePunctuation:) forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:pb];
+    }
+    UILabel *preview = [[UILabel alloc] initWithFrame:CGRectMake(8, y3,
+                          MAX(60.0, W - pn * (pw + pgap) - 12), MAX(16.0, rowH - 2.0))];
     preview.font = [UIFont systemFontOfSize:11.5];
     preview.textColor = sk.textColor;
     preview.adjustsFontSizeToFitWidth = YES;
-    preview.minimumScaleFactor = 0.7;
+    preview.minimumScaleFactor = 0.65;
     if (self.phraseEditMode && self.editingPhraseIndex >= 0 &&
         self.editingPhraseIndex < (NSInteger)keep.count) {
         NSString *cur = keep[self.editingPhraseIndex];
-        NSString *py = self.composing.length ? [NSString stringWithFormat:@"  ｜拼写 %@", [self composingDisplayText]] : @"";
-        preview.text = [NSString stringWithFormat:@"正在写第 %ld 条：%@%@",
-                        (long)(self.editingPhraseIndex + 1), cur.length ? cur : @"（用下方键盘打字选词）", py];
+        preview.text = [NSString stringWithFormat:@"第 %ld 条：%@", (long)(self.editingPhraseIndex + 1),
+                        cur.length ? cur : @"（在下方打字，点候选/标点写入）"];
     } else {
-        preview.text = @"点「＋ 新增」或点上方某条，再用下方键盘打字选词";
+        preview.text = @"点「＋新增」或点上面某条，再在下方键盘打字，点候选写入";
     }
     [bar addSubview:preview];
+}
 
-    UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
-    done.frame = CGRectMake(W - 58, 51, 52, 20);
-    [done setTitle:@"完成" forState:UIControlStateNormal];
-    [done setTitleColor:sk.accent forState:UIControlStateNormal];
-    done.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-    done.backgroundColor = [UIColor whiteColor];
-    done.layer.cornerRadius = 4;
-    done.layer.borderWidth = 1;
-    done.layer.borderColor = [sk.accent CGColor];
-    [done addTarget:self action:@selector(finishPhraseEdit) forControlEvents:UIControlEventTouchUpInside];
-    [bar addSubview:done];
-
-    // 第四行：候选词横滚条，点词直接写入当前编辑行
-    UIScrollView *cand = [[UIScrollView alloc] initWithFrame:CGRectMake(6, 73, W - 12, 22)];
-    cand.showsHorizontalScrollIndicator = NO;
-    [bar addSubview:cand];
-    CGFloat x = 0;
-    NSInteger limit = MIN((NSInteger)self.candidates.count, 16);
-    for (NSInteger i = 0; i < limit; i++) {
-        NSString *w = self.candidates[i];
-        CGFloat ww = MIN(130.0, MAX(48.0, w.length * 16.0 + 16.0));
-        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(x, 0, ww, 22);
-        [b setTitle:w forState:UIControlStateNormal];
-        [b setTitleColor:sk.textColor forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:12];
-        b.titleLabel.adjustsFontSizeToFitWidth = YES;
-        b.titleLabel.minimumScaleFactor = 0.7;
-        b.backgroundColor = [UIColor whiteColor];
-        b.layer.cornerRadius = 4;
-        b.layer.borderWidth = 1;
-        b.layer.borderColor = [sk.separator CGColor];
-        [b addTarget:self action:@selector(tapEditorCandidate:) forControlEvents:UIControlEventTouchUpInside];
-        objc_setAssociatedObject(b, "ime_idx", @(i), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [cand addSubview:b];
-        x += ww + 4;
+- (void)tapPhrasePunctuation:(UIButton *)sender {
+    NSString *p = objc_getAssociatedObject(sender, "ime_punc");
+    if (p.length == 0) return;
+    if (self.candidates.count > 0) {
+        // 草稿正在拼写时，先把当前选中候选落进草稿（与主键盘标点键一致）
+        // 这里不自动提交，让用户自己决定；直接写标点
     }
-    cand.contentSize = CGSizeMake(MAX(x, cand.bounds.size.width), 22);
+    [self appendPhraseEditText:p];
 }
 
 - (void)selectCustomPhraseRow:(UIButton *)sender {
@@ -2256,7 +2240,36 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     self.recentCommitTime = [NSDate date];
 }
 
-/* 连续上屏的中文自动记为整句：用户下次打同样拼音/九键数字时整句直接置顶 */
+/* 真实按键校验：九键=纯数字，26 键=纯字母 */
+- (BOOL)isAllDigits:(NSString *)s {
+    if (s.length == 0) return NO;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < '0' || c > '9') return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isAllLetters:(NSString *)s {
+    if (s.length == 0) return NO;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return NO;
+    }
+    return YES;
+}
+
+/* 记选词：key 是用户真实按下的那一段键（九键数字串 / 26 键字母串），
+   多音字、生僻词、自造词全部按真实按键记住，下次同样输入精确命中直接置顶 */
+- (void)rememberSelection:(NSString *)word key:(NSString *)key {
+    if (word.length == 0) return;
+    NSString *k = key ?: @"";
+    BOOL t9 = [self isAllDigits:k];
+    [[IMEEngine shared] learnSelection:word forKey:k t9Mode:t9];
+}
+
+/* 连续上屏的中文自动记为整句：整句记忆用真实按键序列，下次同样输入整句置顶。
+   一段话点选完（整串输入被一次消费掉）立刻收口重置，不会把两句话粘成一句导致记忆失效 */
 - (void)recordRecentSentenceWithWord:(NSString *)word pinyin:(NSString *)py {
     if (word.length == 0) return;
     if (self.recentCommitTime.timeIntervalSinceNow < -12.0) [self resetRecentSentence];
@@ -2264,12 +2277,21 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
     if (py.length) [self.recentPinyin appendString:py];
     self.recentCommitTime = [NSDate date];
     if (self.recentChinese.length >= 2) {
-        NSString *flat = nil, *t9 = nil;
-        [[IMEEngine shared] sentencePinyinForChinese:self.recentChinese pinyin:&flat t9:&t9];
-        // 词库缺字时用本次实际输入拼音兜底，避免整句记忆丢失
-        if (self.recentPinyin.length > flat.length) flat = [self.recentPinyin copy];
-        if (flat.length >= 2) {
-            [[IMEEngine shared] learnSentence:[self.recentChinese copy] pinyin:flat t9:t9];
+        NSString *key = self.recentPinyin ?: @"";
+        if ([self isAllDigits:key]) {
+            [[IMEEngine shared] learnSentence:self.recentChinese forKey:key t9Mode:YES];
+        } else if ([self isAllLetters:key]) {
+            [[IMEEngine shared] learnSentence:self.recentChinese forKey:key t9Mode:NO];
+        } else {
+            NSString *flat = nil, *t9 = nil;
+            [[IMEEngine shared] sentencePinyinForChinese:self.recentChinese pinyin:&flat t9:&t9];
+            [[IMEEngine shared] learnSentence:self.recentChinese pinyin:flat t9:t9];
+        }
+        if (self.recentPinyin.length == 0) {
+            // 用词库拼音补一段键序列，保证下一次还能按同一个键命中
+            NSString *flat = nil, *t9 = nil;
+            [[IMEEngine shared] sentencePinyinForChinese:self.recentChinese pinyin:&flat t9:&t9];
+            if (flat.length) self.recentPinyin = [flat mutableCopy];
         }
     }
     if (self.recentChinese.length > 30) {
@@ -2304,7 +2326,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         NSString *py = self.syllablePickPinyin[si];
         NSString *ctx = [self currentContext];
         [self.textDocumentProxy insertText:word];
-        [[IMEEngine shared] learnSelection:word forInput:py];
+        [self rememberSelection:word key:py];
         if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
         [self recordRecentSentenceWithWord:word pinyin:py];
         [[IMEStore shared] flush];
@@ -2331,7 +2353,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         NSString *consume = [[IMEEngine shared] keyForPinyin:self.pinyinChoice t9Mode:t9];
         NSString *ctx = [self currentContext];
         [self.textDocumentProxy insertText:word];
-        [[IMEEngine shared] learnSelection:word forInput:self.pinyinChoice];
+        [self rememberSelection:word key:self.pinyinChoice];
         if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
         [[IMEStore shared] flush];
         self.pinyinChoice = nil;
@@ -2352,15 +2374,18 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
             NSString *key = [self.composing substringWithRange:kr];
             NSString *ctx2 = [self currentContext];
             [self.textDocumentProxy insertText:word];
-            [[IMEEngine shared] learnSelection:word forInput:key];
+            [self rememberSelection:word key:key];
             if (ctx2.length) [[IMEEngine shared] learnPrediction:word after:ctx2];
             [self recordRecentSentenceWithWord:word pinyin:key];
             [[IMEStore shared] flush];
+            BOOL fullConsume = (kr.location == 0 && kr.length >= self.composing.length);
             NSMutableString *rest = [self.composing mutableCopy];
             if (kr.location + kr.length <= rest.length) [rest deleteCharactersInRange:kr];
             self.composing = rest.length ? [rest copy] : @"";
             self.candidateSource = self.composing.length ? IMECandidateSourcePinyin : IMECandidateSourceNone;
             self.abcSelectMode = NO;
+            // 整串输入被这一个候选一次吃完（选的是整句/整词）：立刻收口，下一句单独记忆
+            if (fullConsume && word.length >= 2) [self resetRecentSentence];
             [self reloadCandidates];
             [self reloadPredictions];
             return;
@@ -2373,7 +2398,7 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         NSString *first = segs.firstObject ?: self.composing;
         NSString *ctx = [self currentContext];
         [self.textDocumentProxy insertText:word];
-        [[IMEEngine shared] learnSelection:word forInput:first];
+        [self rememberSelection:word key:first];
         if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
         [self recordRecentSentenceWithWord:word pinyin:first];
         [[IMEStore shared] flush];
@@ -2386,16 +2411,14 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         [self reloadPredictions];
         return;
     }
+    // 真实按键：九键就是数字串、26 键就是字母串，不再改写成词库拼音（多音字会被改错）
     NSString *input = self.composing;
-    if (self.mode == IMEKeyboardModeChinese9 && self.candidateSource == IMECandidateSourcePinyin) {
-        NSString *py = [[IMEEngine shared] pinyinForWord:word];
-        if (py.length) input = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
-    }
     NSString *ctx = [self currentContext];
     [self.textDocumentProxy insertText:word];
-    [[IMEEngine shared] learnSelection:word forInput:input];
+    [self rememberSelection:word key:input];
     if (ctx.length) [[IMEEngine shared] learnPrediction:word after:ctx];
     [self recordRecentSentenceWithWord:word pinyin:input];
+    if (word.length >= 2) [self resetRecentSentence]; // 一次消费完整串输入 = 一句话收口
     [[IMEStore shared] flush];
     self.composing = @"";
     self.candidateSource = IMECandidateSourceNone;

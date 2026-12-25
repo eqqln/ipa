@@ -1103,9 +1103,11 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:64];
     BOOL hasExactWholePhrase = NO;
 
-    // 0) 个人整句记忆：用户打过的整句话，下次同样拼音/九键数字直接置顶
+    // 0) 个人整句记忆：用户选过的整句话，下次同样拼音/九键数字直接置顶（最高优先级）
     for (IMESentenceMemory *rec in [IMEStore shared].allSentences) {
-        NSString *key = t9Mode ? rec.t9 : rec.pinyin;
+        if (rec.text.length == 0) continue;
+        NSString *key = t9Mode ? (rec.t9.length ? rec.t9 : imeT9OfPinyin(rec.pinyin))
+                               : rec.pinyin;
         const char *keyC = key.UTF8String;
         if (!keyC || strlen(keyC) == 0) continue;
         int level = imeMatchLevel(keyC, "", inC);
@@ -1113,9 +1115,9 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         // 整句记忆只有整串命中才置顶；只是前缀命中的记忆压到完整单字（1.5e9）之下，
         // 绝不能因为以前打过一句话，就把「你 / 我」这些单字和常用词挤出候选栏
         if (level == 1) continue;
-        double score = (level == 3 ? 2005000000.0 : 1460000000.0)
-                     + (double)rec.seq * 0.01
-                     + (double)MIN(rec.hits, 100) * 0.1;
+        double score = (level == 3 ? 2350000000.0 : 1475000000.0)
+                     + (double)MIN(rec.seq, (NSInteger)1000000)
+                     + (double)MIN(rec.hits, (NSInteger)100) * 0.5;
         [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
         if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
@@ -1136,27 +1138,45 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         }
     }
 
-    // 1) 个人选词记忆：只要命中输入，一律排到内置词之前，最近选的排最前
+    // 1) 个人选词记忆：只要命中输入，一律排到所有内置候选之前，最近选的排最前
+    //    （选过的字 / 词组 / 整句都用用户真实按下的键匹配，多音字也不会记错）
     for (IMEWordMemory *rec in [IMEStore shared].allWords) {
         NSString *py = rec.pinyin.length ? rec.pinyin : [self pinyinForWord:rec.word];
         if (py.length == 0) continue;
+        NSMutableString *initials = [NSMutableString string];
+        for (NSString *syl in [py componentsSeparatedByString:@"'"]) {
+            if (syl.length) [initials appendFormat:@"%C", [syl characterAtIndex:0]];
+        }
         int level = 0;
         if (t9Mode) {
-            level = imeMatchT9Level(imeT9OfPinyin(py).UTF8String, inC);
+            NSString *t9k = rec.t9.length ? rec.t9 : imeT9OfPinyin(py);
+            level = imeMatchT9Level(t9k.UTF8String, inC);
+            if (level == 0) {
+                // 兜底：以前在 26 键下记的选词，用词库拼音折算九键再比一次
+                NSString *canon = [self pinyinForWord:rec.word];
+                if (canon.length) {
+                    level = imeMatchT9Level(imeT9OfPinyin(canon).UTF8String, inC);
+                }
+            }
         } else {
             NSString *flat = [py stringByReplacingOccurrencesOfString:@"'" withString:@""];
-            NSMutableString *initials = [NSMutableString string];
-            for (NSString *syl in [py componentsSeparatedByString:@"'"]) {
-                if (syl.length) [initials appendFormat:@"%C", [syl characterAtIndex:0]];
-            }
             level = imeMatchLevel(flat.UTF8String, initials.UTF8String, inC);
+            if (level == 0) {
+                NSString *canon = [self pinyinForWord:rec.word];
+                if (canon.length) {
+                    NSString *cf = [canon stringByReplacingOccurrencesOfString:@"'" withString:@""];
+                    level = imeMatchLevel(cf.UTF8String, initials.UTF8String, inC);
+                }
+            }
         }
         if (level == 0) continue;
-        // 选词记忆：整串精确命中才置顶；前缀命中压到完整单字之下；只对首字母的命中沉底，
+        // 选词记忆：整串精确命中直接置顶（严格高于整句解码 1.85e9 与单字 1.55e9）；
+        // 前缀命中压到完整单字之下；只对首字母的命中沉底，
         // 避免「以前选过 哪些/你们」把输入 ni 时的 你/呢/泥 全挤没
         double score;
-        if (level == 3) score = 2050000000.0 + (double)rec.seq + (double)MIN(rec.hits, 50) * 0.01;
-        else if (level == 2) score = 1470000000.0 + (double)rec.seq * 0.001;
+        if (level == 3) score = 2400000000.0 + (double)MIN(rec.seq, (NSInteger)1000000)
+                               + (double)MIN(rec.hits, (NSInteger)50) * 0.5;
+        else if (level == 2) score = 1480000000.0 + (double)rec.seq * 0.001;
         else score = 300000000.0;
         [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
     }
@@ -1547,8 +1567,87 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
     return out;
 }
 
+static BOOL imeAllDigits(NSString *s) {
+    if (s.length == 0) return NO;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < '0' || c > '9') return NO;
+    }
+    return YES;
+}
+
+/* 把真实按键还原成拼音字母：九键数字串按音节 DP 反查，26 键本来就是字母 */
+- (NSString *)pinyinFromKey:(NSString *)key t9Mode:(BOOL)t9Mode {
+    NSString *k = imeNormalizeInput(key ?: @"");
+    if (k.length == 0) return @"";
+    if (!t9Mode) return k;
+    NSArray<NSString *> *segs = [self displaySyllablesForInput:k t9Mode:YES];
+    if (segs.count == 0) return @"";
+    NSMutableString *out = [NSMutableString string];
+    NSUInteger total = 0;
+    for (NSString *seg in segs) {
+        NSString *py = self.displayT9Syllable[seg];
+        if (py.length == 0) return @"";
+        [out appendString:py];
+        total += seg.length;
+    }
+    if (total != k.length) return @"";
+    return [out copy];
+}
+
+- (void)learnSelection:(NSString *)word forKey:(NSString *)key t9Mode:(BOOL)t9Mode {
+    if (word.length == 0) return;
+    NSString *k = imeNormalizeInput(key ?: @"");
+    BOOL digits = imeAllDigits(k);
+    if (t9Mode || digits) {
+        NSString *t9 = digits ? k : imeT9OfPinyin(k);
+        NSString *py = [self pinyinFromKey:t9 t9Mode:YES];
+        if (py.length == 0) {
+            NSString *canon = [self pinyinForWord:word];
+            py = [canon stringByReplacingOccurrencesOfString:@"'" withString:@""];
+        }
+        if (py.length == 0) py = k;
+        if (t9.length == 0) t9 = imeT9OfPinyin(py);
+        [[IMEStore shared] recordWord:word pinyin:py ?: @"" t9:t9 ?: @""];
+        return;
+    }
+    // 26 键：用户敲的字母就是这次选词的键，原样记住
+    NSString *py = k.length ? k : [[self pinyinForWord:word] stringByReplacingOccurrencesOfString:@"'" withString:@""];
+    NSString *t9 = py.length ? imeT9OfPinyin(py) : @"";
+    [[IMEStore shared] recordWord:word pinyin:py ?: @"" t9:t9 ?: @""];
+}
+
+- (void)learnSentence:(NSString *)text forKey:(NSString *)key t9Mode:(BOOL)t9Mode {
+    if (text.length < 2) return;
+    NSString *k = imeNormalizeInput(key ?: @"");
+    if (k.length == 0) {
+        [self learnSentence:text pinyin:nil t9:nil];
+        return;
+    }
+    BOOL digits = imeAllDigits(k);
+    if (t9Mode || digits) {
+        NSString *t9 = digits ? k : imeT9OfPinyin(k);
+        NSString *py = [self pinyinFromKey:t9 t9Mode:YES];
+        if (py.length == 0) {
+            NSString *a = nil, *b = nil;
+            [self sentencePinyinForChinese:text pinyin:&a t9:&b];
+            py = a ?: @"";
+        }
+        if (t9.length == 0) t9 = imeT9OfPinyin(py);
+        [[IMEStore shared] recordSentence:text pinyin:py t9:t9];
+        return;
+    }
+    NSString *py = k;
+    [[IMEStore shared] recordSentence:text pinyin:py t9:imeT9OfPinyin(py)];
+}
+
 - (void)learnSelection:(NSString *)word forInput:(NSString *)input {
     if (word.length == 0) return;
+    NSString *k0 = imeNormalizeInput(input ?: @"");
+    if (k0.length) {
+        [self learnSelection:word forKey:k0 t9Mode:imeAllDigits(k0)];
+        return;
+    }
     NSString *py = [self pinyinForWord:word];
     if (py.length == 0) {
         // 用户自造词：把本次输入的字母按音节粗略还原，保证下次同样拼音仍能置顶

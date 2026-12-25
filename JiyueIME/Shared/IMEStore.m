@@ -150,6 +150,8 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
             IMEWordMemory *rec = [IMEWordMemory new];
             rec.word = w;
             rec.pinyin = [p isKindOfClass:[NSString class]] ? p : @"";
+            id v9 = d[@"s9"];
+            rec.t9 = [v9 isKindOfClass:[NSString class]] ? v9 : @"";
             rec.hits = [d[@"h"] respondsToSelector:@selector(integerValue)] ? [d[@"h"] integerValue] : 1;
             rec.seq = [d[@"s"] respondsToSelector:@selector(integerValue)] ? [d[@"s"] integerValue] : 0;
             self.words[w] = rec;
@@ -192,7 +194,7 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
         self.saveScheduled = NO;
         NSMutableArray *ws = [NSMutableArray arrayWithCapacity:self.words.count];
         for (IMEWordMemory *r in self.words.allValues) {
-            [ws addObject:@{@"w": r.word, @"p": r.pinyin ?: @"", @"h": @(r.hits), @"s": @(r.seq)}];
+            [ws addObject:@{@"w": r.word, @"p": r.pinyin ?: @"", @"s9": r.t9 ?: @"", @"h": @(r.hits), @"s": @(r.seq)}];
         }
         NSMutableArray *ps = [NSMutableArray arrayWithCapacity:self.pairs.count];
         for (IMEPairMemory *r in self.pairs.allValues) {
@@ -218,6 +220,10 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 }
 
 - (void)recordWord:(NSString *)word pinyin:(NSString *)pinyin {
+    [self recordWord:word pinyin:pinyin t9:nil];
+}
+
+- (void)recordWord:(NSString *)word pinyin:(NSString *)pinyin t9:(NSString *)t9 {
     if (word.length == 0) return;
     @synchronized (self.lock) {
         self.sequence += 1;
@@ -228,7 +234,10 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
             rec.hits = 0;
             self.words[word] = rec;
         }
-        rec.pinyin = pinyin ?: rec.pinyin ?: @"";
+        if (pinyin.length) rec.pinyin = pinyin;
+        if (t9.length) rec.t9 = t9;
+        if (!rec.pinyin) rec.pinyin = @"";
+        if (!rec.t9) rec.t9 = @"";
         rec.hits += 1;
         rec.seq = self.sequence;
         [self saveSoon];

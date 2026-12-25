@@ -19,6 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray<NSString *> *)commandSuggestionsForInput:(NSString *)prefix limit:(NSInteger)limit;
 /// 用户选中某词时调用，写入个人首选记忆
 - (void)learnSelection:(NSString *)word forInput:(NSString *)input;
+/// 按「用户真实按下的键」记选词：key 是九键数字串或 26 键字母串，多音字/自造词都不会记错
+- (void)learnSelection:(NSString *)word forKey:(NSString *)key t9Mode:(BOOL)t9Mode;
+- (void)learnSentence:(NSString *)text forKey:(NSString *)key t9Mode:(BOOL)t9Mode;
+- (NSString *)pinyinFromKey:(NSString *)key t9Mode:(BOOL)t9Mode;
 /// 用户选中联想词时调用
 - (void)learnPrediction:(NSString *)next after:(NSString *)prev;
 /// 记住用户打过的整句，下次同样拼音直接置顶
