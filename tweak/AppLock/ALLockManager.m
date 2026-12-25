@@ -93,7 +93,8 @@
     /* 首次启动立即判定 */
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [self evaluateInitial];
+        @try { [self evaluateInitial]; }
+        @catch (NSException *e) { AL_LOG(@"evaluateInitial 异常: %@", e); }
     });
 }
 
@@ -133,6 +134,7 @@
     self.unlocked = NO;
 
     dispatch_async(dispatch_get_main_queue(), ^{
+      @try {
         if (!self.lockWindow) self.lockWindow = [self makeWindow];
 
         ALLockViewController *vc = [[ALLockViewController alloc] initWithMode:mode];
@@ -149,6 +151,10 @@
 
         self.presenting = NO;
         AL_LOG(@"lock presented mode=%ld", (long)mode);
+      } @catch (NSException *e) {
+        self.presenting = NO;
+        AL_LOG(@"showLock 异常: %@", e);   /* 锁屏构建失败放行，绝不把宿主 App 带走 */
+      }
     });
 }
 

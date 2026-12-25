@@ -32,7 +32,8 @@
 @implementation ALBootstrap
 
 + (void)load {
-    @autoreleasepool {
+    @try {
+      @autoreleasepool {
         AL_LOG(@"dylib loaded, bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
 
         /* App 可能还在启动阶段，等 runloop 稳定后再挂窗口；
@@ -44,17 +45,23 @@
                     usingBlock:^(NSNotification *note) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                [[ALLockManager shared] start];
+                @try { [[ALLockManager shared] start]; }
+                @catch (NSException *e) { AL_LOG(@"start 异常: %@", e); }
             });
         }];
 
         /* 兜底：某些宿主不发 DidFinishLaunching（如插件化容器），2 秒后强制启动 */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
-                [[ALLockManager shared] start];
-            }
+            @try {
+                if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+                    [[ALLockManager shared] start];
+                }
+            } @catch (NSException *e) { AL_LOG(@"start 异常: %@", e); }
         });
+      }
+    } @catch (NSException *e) {
+        AL_LOG(@"load 异常: %@", e);
     }
 }
 

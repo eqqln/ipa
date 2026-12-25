@@ -9,6 +9,7 @@
 #import "MachOInjector.h"
 #import "PluginCatalog.h"
 #import "Config.h"
+#import <string.h>
 
 static NSError *iErr(NSString *msg) {
     return [NSError errorWithDomain:@"IPAInjector"
@@ -33,6 +34,31 @@ static NSError *iErr(NSString *msg) {
     }
     if (error) *error = iErr(@"Payload 内未找到 .app 目录");
     return nil;
+}
+
+#pragma mark - 补 Info.plist 权限键（防 TCC 杀进程）
+
+/* 应用密码锁会调用 LocalAuthentication（Face ID）。宿主 App 的 Info.plist 没写
+ * NSFaceIDUsageDescription 时，iOS 会在 canEvaluatePolicy 那一刻直接杀死整个进程
+ * （TCC 违规，不是异常，防闪退插件拦不住）。所以注入内容锁时顺手把这个键补上。 */
++ (void)ensureFaceIDUsageInBundle:(NSString *)appBundle {
+    NSString *path = [appBundle stringByAppendingPathComponent:@"Info.plist"];
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (!raw) return;
+    BOOL isBinary = (raw.length >= 8 && memcmp(raw.bytes, "bplist00", 8) == 0);
+    id obj = [NSPropertyListSerialization propertyListWithData:raw
+                                                       options:NSPropertyListMutableContainersAndLeaves
+                                                        format:NULL error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSMutableDictionary *dict = [obj mutableCopy];
+    id cur = dict[@"NSFaceIDUsageDescription"];
+    if ([cur isKindOfClass:[NSString class]] && [(NSString *)cur length] > 0) return;
+    dict[@"NSFaceIDUsageDescription"] = @"用于面容验证后解锁应用内容";
+    NSData *out = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                             format:(isBinary ? NSPropertyListBinaryFormat_v1_0
+                                                                               : NSPropertyListXMLFormat_v1_0)
+                                                            options:0 error:nil];
+    if (out) [out writeToFile:path atomically:YES];
 }
 
 #pragma mark - 写 JSON 配置
@@ -138,6 +164,15 @@ static NSError *iErr(NSString *msg) {
             if (error) *error = iErr(@"主可执行文件不存在");
             return nil;
         }
+
+        /* 选中「应用密码锁」时，先给宿主 Info.plist 补 NSFaceIDUsageDescription，
+         * 否则 Face ID 一被调用就被系统 TCC 直接杀进程（闪退且防闪退插件无效） */
+        BOOL usesAppLock = NO;
+        for (NSDictionary *pp in plugins) {
+            if ([pp[@"key"] isEqualToString:@"applock"] ||
+                [pp[@"file"] isEqualToString:@"AppLock.dylib"]) { usesAppLock = YES; break; }
+        }
+        if (usesAppLock) [self ensureFaceIDUsageInBundle:appBundle];
 
         NSString *fwDir   = [appBundle stringByAppendingPathComponent:@"Frameworks"];
         NSString *plugDir = [appBundle stringByAppendingPathComponent:@"Plugins"];

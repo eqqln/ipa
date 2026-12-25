@@ -55,13 +55,17 @@ static NSString * vpDecrypt(NSString *cipher) {
 
 // dylib 被加载时自动触发
 + (void)load {
-    VerifyPlugin *vp = [VerifyPlugin shared];
-    // 先拉取后台自定义文案（异步），稍后再启动验证，让文案有机会生效
-    [vp fetchUiTexts];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [vp start];
-    });
+    @try {
+        VerifyPlugin *vp = [VerifyPlugin shared];
+        // 先拉取后台自定义文案（异步），稍后再启动验证，让文案有机会生效
+        [vp fetchUiTexts];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            @try { [vp start]; } @catch (NSException *e) { NSLog(@"[Verify] start 异常: %@", e); }
+        });
+    } @catch (NSException *e) {
+        NSLog(@"[Verify] load 异常: %@", e);
+    }
 }
 
 #pragma mark - 基础工具
@@ -152,19 +156,40 @@ static NSString * vpDecrypt(NSString *cipher) {
 }
 
 - (UIViewController *)topViewController {
-    UIViewController *vc = nil;
+    /* 同时兼容「UIScene 生命周期」和「老式 AppDelegate 窗口」两种宿主：
+       只要拿到任意一个在屏幕上的 window，就沿 presentedViewController 取最顶层 */
+    UIWindow *win = nil;
+
+    /* 1) 场景式宿主：优先前台活跃场景的 keyWindow */
     if (@available(iOS 13.0, *)) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (scene.activationState == UISceneActivationStateForegroundActive &&
-                [scene isKindOfClass:[UIWindowScene class]]) {
-                UIWindow *keyWindow = ((UIWindowScene *)scene).keyWindow;
-                vc = keyWindow.rootViewController;
-                break;
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                scene.activationState == UISceneActivationStateForegroundActive) {
+                UIWindow *kw = ((UIWindowScene *)scene).keyWindow;
+                if (kw) { win = kw; break; }
             }
         }
     }
-    if (!vc) vc = [UIApplication sharedApplication].keyWindow.rootViewController;
-    while (vc.presentedViewController) vc = vc.presentedViewController;
+    /* 2) 老式宿主：遍历所有 window，取 keyWindow / 可见 window */
+    if (!win) {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (w.isKeyWindow && !w.hidden && w.rootViewController) { win = w; break; }
+        }
+    }
+    if (!win) {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (!w.hidden && w.rootViewController) { win = w; break; }
+        }
+    }
+    if (!win) {
+        @try { win = [UIApplication sharedApplication].keyWindow; } @catch (NSException *e) { win = nil; }
+    }
+    if (!win) return nil;
+
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
     return vc;
 }
 
@@ -172,11 +197,18 @@ static NSString * vpDecrypt(NSString *cipher) {
                message:(NSString *)message
            inputCard:(BOOL)input
            handler:(void (^)(NSString * _Nullable card))handler {
+    static NSInteger sAlertRetry = 0;
     UIViewController *host = [self topViewController];
-    if (!host) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.0 * NSEC_PER_SEC),
-                                dispatch_get_main_queue(), ^{
-        [self showAlertTitle:title message:message inputCard:input handler:handler];
-    }); return; }
+    if (!host || host.view.window == nil) {
+        if (sAlertRetry >= 15) return;   /* 最多等 15 秒，绝不无限递归把 App 拖死 */
+        sAlertRetry++;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.0 * NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            [self showAlertTitle:title message:message inputCard:input handler:handler];
+        });
+        return;
+    }
+    sAlertRetry = 0;
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                 message:message
@@ -200,7 +232,13 @@ static NSString * vpDecrypt(NSString *cipher) {
                                              handler:^(UIAlertAction *a) { handler(nil); }]];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        [host presentViewController:ac animated:YES completion:nil];
+        /* 宿主 VC 可能已被销毁，present 失败只记日志，绝不让异常带走宿主 App */
+        if (host.isBeingDismissed || host.view.window == nil) return;
+        @try {
+            [host presentViewController:ac animated:YES completion:nil];
+        } @catch (NSException *e) {
+            NSLog(@"[Verify] 弹窗异常: %@", e);
+        }
     });
 }
 
