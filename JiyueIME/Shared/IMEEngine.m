@@ -1115,10 +1115,16 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         // 整句记忆只有整串命中才置顶；只是前缀命中的记忆压到完整单字（1.5e9）之下，
         // 绝不能因为以前打过一句话，就把「你 / 我」这些单字和常用词挤出候选栏
         if (level == 1) continue;
-        double score = (level == 3 ? 2350000000.0 : 1475000000.0)
+        // 选过的整句：整串命中 2.35e9 稳居第一；重新打到一半（前缀命中）也给 2.10e9，
+        // 压在整句解码 1.85e9 与前缀词组 1.8e9 之上，边打边回忆也能直接点回原句
+        double score = (level == 3 ? 2350000000.0 : 2100000000.0)
                      + (double)MIN(rec.seq, (NSInteger)1000000)
                      + (double)MIN(rec.hits, (NSInteger)100) * 0.5;
-        [items addObject:@{@"w": rec.text, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
+        NSMutableDictionary *mi = [@{@"w": rec.text, @"s": @(score),
+                                     @"exact": @(level == 3 ? 1 : 0),
+                                     @"whole": @(level == 3 ? 1 : 0)} mutableCopy];
+        if (level == 2) mi[@"prefix"] = @1; // 边打边回忆：前缀命中也要留在候选栏
+        [items addObject:[mi copy]];
         if (level == 3 && rec.text.length >= 2) hasExactWholePhrase = YES;
     }
 
@@ -1174,11 +1180,16 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         // 前缀命中压到完整单字之下；只对首字母的命中沉底，
         // 避免「以前选过 哪些/你们」把输入 ni 时的 你/呢/泥 全挤没
         double score;
-        if (level == 3) score = 2400000000.0 + (double)MIN(rec.seq, (NSInteger)1000000)
+        if (level == 3) score = 2450000000.0 + (double)MIN(rec.seq, (NSInteger)1000000)
                                + (double)MIN(rec.hits, (NSInteger)50) * 0.5;
-        else if (level == 2) score = 1480000000.0 + (double)rec.seq * 0.001;
+        else if (level == 2) score = 2150000000.0 + (double)MIN(rec.seq, (NSInteger)1000000) * 0.001
+                                     + (double)MIN(rec.hits, (NSInteger)50) * 0.01;
         else score = 300000000.0;
-        [items addObject:@{@"w": rec.word, @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
+        NSMutableDictionary *wi = [@{@"w": rec.word, @"s": @(score),
+                                     @"exact": @(level == 3 ? 1 : 0),
+                                     @"whole": @(level == 3 ? 1 : 0)} mutableCopy];
+        if (level == 2) wi[@"prefix"] = @1;
+        [items addObject:[wi copy]];
     }
 
     NSArray<NSString *> *inputSegs = [self syllablesForInput:input];
@@ -1198,22 +1209,23 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         // 音节输完也保留联想补全（ni → 你好 / 你呢），只是排在单字之后
         double lf = log((double)it.freq + 1.0);
         BOOL phrase = (i >= n);
+        // 短语库词频封顶：短语再常用也不该拿虚拟高词频把真实词挤下去
+        if (phrase) lf = log((double)MIN(it.freq, 20000) + 1.0);
         double score = 0;
         if (level == 3) {
             if (it.syllables == 1 && it.word[0] != '\0') {
                 score = (t9Mode ? 1550000000.0 : 1500000000.0) + lf * 100000.0;
             } else {
                 BOOL canonicalSplit = (it.syllables == segCount);
-                BOOL strong = phrase || it.freq >= (t9Mode ? 20000 : 0);
-                if (t9Mode && (!canonicalSplit || !strong)) {
-                    // 九键歧义切词（9264 的哑谜、64426 的米糕、6474 的溺死）：频率不够硬就压到同音字之后
-                    score = 1120000000.0 + lf * 100000.0;
-                } else if (!t9Mode && !canonicalSplit && it.freq < 50000) {
-                    // 26 键同理：xian 的「西安 / 西岸」先让位给 先 / 现 / 线 / 县
-                    score = 1340000000.0 + lf * 100000.0;
+                if (!canonicalSplit) {
+                    // 切分对不上整串的多音节词（26 键 xian 的「西安 / 西岸」、九键 64426 的「米糕 / 哑谜」）
+                    // 一律压在同音单字之后，先让 你 / 先 / 现 / 线 这些单字出头
+                    score = (t9Mode ? 1120000000.0 : 1340000000.0) + lf * 100000.0;
                 } else {
+                    // 整串精确命中且音节对齐：词组排在单字补全之上，六键九键与 26 键一个标准，
+                    // 不再看词频高低把常见词（你好 725 / 学校 17020）踢到同音字后面
                     score = 1500000000.0 + lf * 1500000.0 + it.syllables * 2000000.0
-                          + (phrase ? 12000000.0 : 0.0);
+                          + (phrase ? 1000000.0 : 0.0);
                 }
             }
             if (phrase && it.syllables > 1) hasExactWholePhrase = YES;
@@ -1223,8 +1235,11 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
             // 半拼（nih / 644）：联想词提到单字之上，你好 / 你呢 / 你会 直接排第一；
             // 整音节已输完（ni）：单字仍是第一档，联想词跟在后面
             double base = completeSyllable ? 960000000.0 : 1250000000.0;
+            // 补全长度惩罚：离整词越近越靠前（nih → 你好 / 你呢 在前，你好，吃饭了吗 这种长句沉底）
+            double extra = MAX(0.0, kl - (double)inLen);
             score = base + cover * 120000000.0 + lf * 10000.0
-                  + it.syllables * 1000000.0 + (phrase ? 5000000.0 : 0.0);
+                  + it.syllables * 1000000.0 - extra * 10000000.0
+                  + (phrase ? 12000000.0 : 0.0);
         } else {
             score = 90000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
@@ -1341,7 +1356,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         // 整句（combo）既进上方整句栏，也留在候选栏第一位，点一下整句直接上屏；
         // 候选栏其余位置保留 1~3 字词组与整串精确命中的长词
         BOOL isPrefixWord = [it[@"prefix"] boolValue];
-        if (isPrefixWord && w.length > 6) continue;
+        if (isPrefixWord && w.length > 8) continue;
         if (w.length > 3 && ![it[@"whole"] boolValue] && ![it[@"combo"] boolValue] && !isPrefixWord) continue;
         [out addObject:w];
         if (out.count >= 60) break;

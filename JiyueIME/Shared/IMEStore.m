@@ -68,35 +68,43 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 
 - (void)resolveStorage {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *groupURL = nil;
+    // 候选目录按「最稳 → 最不稳」排：App Group（重签后常被剥掉）→ 扩展容器 Caches → Documents → 临时目录。
+    // 每个候选都真写一次探针文件，写不进去立刻换下一个，杜绝「看起来存了其实写失败」的记忆丢失。
+    NSMutableArray<NSURL *> *bases = [NSMutableArray array];
     for (NSString *g in [self candidateAppGroups]) {
-        groupURL = [fm containerURLForSecurityApplicationGroupIdentifier:g];
-        if (groupURL) break;
+        NSURL *u = [fm containerURLForSecurityApplicationGroupIdentifier:g];
+        if (u) {
+            [bases addObject:[u URLByAppendingPathComponent:@"Library/Application Support" isDirectory:YES]];
+            break;
+        }
     }
-    NSURL *base = nil;
-    if (groupURL) {
-        base = [groupURL URLByAppendingPathComponent:@"Library/Application Support" isDirectory:YES];
-        self.usesAppGroup = YES;
+    NSArray<NSURL *> *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask];
+    if (caches.firstObject) [bases addObject:caches.firstObject];
+    NSArray<NSURL *> *docs = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask];
+    if (docs.firstObject) [bases addObject:docs.firstObject];
+    [bases addObject:[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]];
+
+    NSURL *chosen = nil;
+    BOOL groupOK = NO;
+    for (NSUInteger i = 0; i < bases.count; i++) {
+        NSURL *dir = [bases[i] URLByAppendingPathComponent:@"JiyueIME" isDirectory:YES];
+        if (!dir) continue;
+        if (![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) continue;
+        NSURL *probe = [dir URLByAppendingPathComponent:@"write_probe.tmp"];
+        NSData *probeData = [@"ok" dataUsingEncoding:NSUTF8StringEncoding];
+        if ([probeData writeToURL:probe options:NSDataWritingAtomic error:nil]) {
+            [fm removeItemAtURL:probe error:nil];
+            chosen = dir;
+            groupOK = (i == 0 && [bases[0].path rangeOfString:@"Application Support"].location != NSNotFound);
+            break;
+        }
     }
-    if (!base) {
-        NSArray *caches = [fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask];
-        base = caches.firstObject;
-        self.usesAppGroup = NO;
+    if (!chosen) {
+        chosen = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JiyueIME"] isDirectory:YES];
+        [fm createDirectoryAtURL:chosen withIntermediateDirectories:YES attributes:nil error:nil];
     }
-    if (!base) {
-        base = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
-        self.usesAppGroup = NO;
-    }
-    NSURL *dir = [base URLByAppendingPathComponent:@"JiyueIME" isDirectory:YES];
-    if (!dir) {
-        dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JiyueIME"] isDirectory:YES];
-    }
-    [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSURL *file = [dir URLByAppendingPathComponent:@"memory.json"];
-    if (!file) {
-        file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"JiyueIME/memory.json"]];
-    }
-    self.storageURL = file;
+    self.usesAppGroup = groupOK;
+    self.storageURL = [chosen URLByAppendingPathComponent:@"memory.json"];
 }
 
 - (NSString *)storagePath {
@@ -104,8 +112,12 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
 }
 
 - (void)load {
-    if (!self.storageURL) return;
-    NSData *data = [NSData dataWithContentsOfURL:self.storageURL options:0 error:nil];
+    NSData *data = self.storageURL ? [NSData dataWithContentsOfURL:self.storageURL options:0 error:nil] : nil;
+    // 文件没读到（重签后容器变了 / 被清理）就吃 NSUserDefaults 里的镜像，记忆不丢
+    if (!data || data.length == 0) {
+        id mirror = [[NSUserDefaults standardUserDefaults] objectForKey:@"ime_memory_json_v6"];
+        if ([mirror isKindOfClass:[NSData class]] && [(NSData *)mirror length] > 0) data = mirror;
+    }
     if (!data || data.length == 0) return;
     NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![root isKindOfClass:[NSDictionary class]]) return;
@@ -211,11 +223,13 @@ static NSString * const kAppGroup = @"group.com.jiyue.ime2026";
                                @"customPhrases": [self.customPhrases copy],
                                @"words": ws, @"pairs": ps, @"sentences": ss};
         [[NSUserDefaults standardUserDefaults] setInteger:self.skinIndex forKey:@"ime_skin_index"];
-        if (!self.storageURL) return;
         NSError *err = nil;
         NSData *data = [NSJSONSerialization dataWithJSONObject:root options:0 error:&err];
         if (!data) return;
-        [data writeToURL:self.storageURL options:NSDataWritingAtomic error:&err];
+        // 双写：App Group/容器文件 + NSUserDefaults 镜像，任何一处读不到都还有另一处
+        if (self.storageURL) [data writeToURL:self.storageURL options:NSDataWritingAtomic error:&err];
+        [[NSUserDefaults standardUserDefaults] setObject:data forKey:@"ime_memory_json_v6"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
     }
 }
 
