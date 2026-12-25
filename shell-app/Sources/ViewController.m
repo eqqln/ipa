@@ -91,8 +91,10 @@
 - (void)refreshMemberUI {
     MemberProfile *p = [MemberAPI shared].profile;
     if (p.loggedIn) {
-        self.memberLabel.text = [NSString stringWithFormat:@"会员账号：%@ · %@ · 到期 %@",
-                                 p.username ?: @"", p.levelName ?: @"免费版", p.expireText ?: @"—"];
+        NSArray *ap = p.allowedPlugins.count ? p.allowedPlugins : [MemberAPI allowedKeysForLevel:p.level];
+        self.memberLabel.text = [NSString stringWithFormat:@"会员账号：%@ · %@ · 到期 %@ · 可用插件 %lu 个",
+                                 p.username ?: @"", p.levelName ?: @"普通会员", p.expireText ?: @"—",
+                                 (unsigned long)ap.count];
         [self.accountBtn setTitle:@"👤 会员中心：查看套餐 / 切换账号 / 退出" forState:UIControlStateNormal];
         if (self.apps.count == 0) [self loadAppsAsMember];
     } else {
@@ -581,7 +583,10 @@
         if (!apps.count) { [weak log:@"⚠️ 站点暂无可用应用，请先在后台创建授权应用"]; return; }
         weak.apps = apps;
         [weak.appPicker reloadAllComponents];
-        [weak log:[NSString stringWithFormat:@"✅ 会员身份拿到 %lu 个应用密钥（无需后台账号）", (unsigned long)apps.count]];
+        [weak log:[NSString stringWithFormat:@"✅ 会员身份（%@）拿到 %lu 个应用密钥，可用插件 %lu 个（无需后台账号）",
+                 [MemberAPI shared].profile.levelName ?: @"普通会员",
+                 (unsigned long)apps.count,
+                 (unsigned long)([MemberAPI shared].profile.allowedPlugins.count ?: 8)]];
         NSInteger pick = 0;
         for (NSInteger i = 0; i < (NSInteger)apps.count; i++) {
             NSString *nm = [NSString stringWithFormat:@"%@", apps[i][@"name"] ?: @""];
