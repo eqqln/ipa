@@ -1155,7 +1155,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         IMEBuiltinItem it = self.builtin[i];
         int level = t9Mode ? imeMatchT9Level(it.t9, inC) : imeMatchLevel(it.full, it.initials, inC);
         if (level == 0) continue;
-        if (level == 2 && completeSyllable) continue;
+        // 音节输完也保留联想补全（ni → 你好 / 你呢），只是排在单字之后
         double lf = log((double)it.freq + 1.0);
         BOOL phrase = (i >= n);
         double score = 0;
@@ -1180,12 +1180,17 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         } else if (level == 2) {
             double kl = t9Mode ? (double)strlen(it.t9) : (double)strlen(it.full);
             double cover = MIN(1.0, kl / (double)MAX((size_t)1, inLen));
-            score = 960000000.0 + cover * 120000000.0 + lf * 10000.0
+            // 半拼（nih / 644）：联想词提到单字之上，你好 / 你呢 / 你会 直接排第一；
+            // 整音节已输完（ni）：单字仍是第一档，联想词跟在后面
+            double base = completeSyllable ? 960000000.0 : 1250000000.0;
+            score = base + cover * 120000000.0 + lf * 10000.0
                   + it.syllables * 1000000.0 + (phrase ? 5000000.0 : 0.0);
         } else {
             score = 90000000.0 + lf * 10000.0 + it.syllables * 10000.0;
         }
-        [items addObject:@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)}];
+        NSMutableDictionary *bi = [@{@"w": [NSString stringWithUTF8String:it.word], @"s": @(score), @"exact": @(level == 3 ? 1 : 0), @"whole": @(level == 3 ? 1 : 0)} mutableCopy];
+        if (level == 2) bi[@"prefix"] = @1;
+        [items addObject:[bi copy]];
     }
 
     // 2.4) 英文字母候选：九键数字串（77 → QQ / qq / PP…）或拼不成拼音的字母串（qq → QQ / qq）
@@ -1222,7 +1227,7 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
                 NSArray<NSString *> *chars = [self charactersForPinyin:py limit:10];
                 NSInteger ci = 0;
                 for (NSString *ch in chars) {
-                    [items addObject:@{@"w": ch, @"s": @(1560000000.0 - (double)ci * 1000.0), @"exact": @0}];
+                    [items addObject:@{@"w": ch, @"s": @(1120000000.0 - (double)ci * 1000.0), @"exact": @0}];
                     ci++;
                 }
             }
@@ -1295,7 +1300,9 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         NSString *w = it[@"w"];
         // 整句（combo）既进上方整句栏，也留在候选栏第一位，点一下整句直接上屏；
         // 候选栏其余位置保留 1~3 字词组与整串精确命中的长词
-        if (w.length > 3 && ![it[@"whole"] boolValue] && ![it[@"combo"] boolValue]) continue;
+        BOOL isPrefixWord = [it[@"prefix"] boolValue];
+        if (isPrefixWord && w.length > 6) continue;
+        if (w.length > 3 && ![it[@"whole"] boolValue] && ![it[@"combo"] boolValue] && !isPrefixWord) continue;
         [out addObject:w];
         if (out.count >= 60) break;
     }
