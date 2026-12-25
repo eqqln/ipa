@@ -214,7 +214,8 @@ static NSString * const kCookieName = @"ipa_member_sess";
     [self getPath:@"/api/plugin/apps" completion:^(NSInteger status, NSDictionary *json, NSError *err) {
         if (err) { if (completion) completion(NO, nil, nil, @"网络错误，请检查网络后重试"); return; }
         if (status == 401 || [json[@"code"] integerValue] == 401) {
-            if (completion) completion(NO, nil, nil, json[@"msg"] ?: @"登录已过期，请重新登录");
+            [self logout];
+            if (completion) completion(NO, nil, nil, @"登录已过期，请重新登录");
             return;
         }
         if ([json[@"code"] integerValue] != 0) {
