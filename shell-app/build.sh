@@ -112,4 +112,4 @@ echo "===== [6/6] 完成 ====="
 ls -lh "$BUILD/IPAShell.ipa"
 echo "产物: $BUILD/IPAShell.ipa"
 echo "下一步: 用全能签导入该 IPA，选择你的证书重签后安装到手机"
-# rebuild trigger 2026-12-25 16:29:10
+# rebuild trigger 2026-12-25 16:58:01
