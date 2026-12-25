@@ -40,6 +40,7 @@
 @property (nonatomic, strong) NSString *outputPath;
 @property (nonatomic, strong) NSString *pickedAppKey;
 @property (nonatomic, strong) NSString *pickedAppSecret;
+@property (nonatomic, assign) BOOL fetchingApps;
 
 // 插件多选
 @property (nonatomic, strong) NSMutableDictionary *pluginOn;   // key -> @(BOOL)
@@ -92,9 +93,16 @@
         self.memberLabel.text = [NSString stringWithFormat:@"会员账号：%@ · %@ · 到期 %@",
                                  p.username ?: @"", p.levelName ?: @"免费版", p.expireText ?: @"—"];
         [self.accountBtn setTitle:@"👤 会员中心：查看套餐 / 切换账号 / 退出" forState:UIControlStateNormal];
+        if (self.apps.count == 0) [self loadAppsAsMember];
     } else {
         self.memberLabel.text = @"会员账号：未登录（点下方按钮免费注册 / 登录）";
         [self.accountBtn setTitle:@"👤 会员登录 / 免费注册 / 查看套餐" forState:UIControlStateNormal];
+        if (self.apps.count > 0) {
+            self.apps = nil;
+            [self.appPicker reloadAllComponents];
+        }
+        self.pickedAppKey = @"";
+        self.pickedAppSecret = @"";
     }
     [self refreshPluginUI];
 }
@@ -196,8 +204,8 @@
 
     // 服务器配置区
     self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 https://ipa.shengka.net"];
-    self.userField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台账号 admin"];
-    self.passField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台密码"];
+    self.userField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台账号（普通会员留空，已免填）"];
+    self.passField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台密码（普通会员留空，已免填）"];
     self.passField.secureTextEntry = YES;
 
     self.connectBtn = [self makeButtonTitle:@"① 连接后台 / 获取应用" y:&y W:W pad:pad color:[UIColor colorWithRed:0.15 green:0.42 blue:0.85 alpha:1]];
@@ -465,8 +473,18 @@
 
     NSString *authCode = [self.authCodeField.text
                           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    if ([p[@"key"] isEqualToString:@"authguard"] && authCode.length) {
-        cfg[@"license"] = authCode;
+    if ([p[@"key"] isEqualToString:@"authguard"]) {
+        NSString *srv = [self currentServer];
+        NSString *key = self.pickedAppKey.length ? self.pickedAppKey : (self.customKeyField.text ?: @"");
+        NSString *sec = self.pickedAppSecret.length ? self.pickedAppSecret : (self.customSecretField.text ?: @"");
+        if (srv.length) cfg[@"api_base"] = srv;
+        if (key.length) cfg[@"app_key"] = key;
+        if (sec.length) cfg[@"app_secret"] = sec;
+        cfg[@"require_auth"] = @YES;
+        if (authCode.length) {
+            cfg[@"license"] = authCode;
+            cfg[@"auth_code"] = authCode;
+        }
     }
     return cfg;
 }
@@ -530,12 +548,50 @@
     });
 }
 
-#pragma mark - 连接后台
+#pragma mark - 会员前台获取应用（无需后台账号）
+- (void)loadAppsAsMember {
+    MemberAPI *ma = [MemberAPI shared];
+    ma.server = [self currentServer];
+    if (!ma.profile.loggedIn) {
+        [self log:@"🔒 请先点上方「👤 会员登录 / 免费注册」登录会员账号，注册即用，不需要后台账号"];
+        return;
+    }
+    if (self.fetchingApps) return;
+    self.fetchingApps = YES;
+    [self log:@"用会员身份获取应用密钥…"];
+    __weak typeof(self) weak = self;
+    [ma fetchAppsWithCompletion:^(BOOL ok, NSArray *apps, NSDictionary *extra, NSString *msg) {
+        weak.fetchingApps = NO;
+        if (!ok) { [weak log:[@"❌ " stringByAppendingString:msg ?: @"获取应用列表失败"]]; return; }
+        if (!apps.count) { [weak log:@"⚠️ 站点暂无可用应用，请先在后台创建授权应用"]; return; }
+        weak.apps = apps;
+        [weak.appPicker reloadAllComponents];
+        [weak log:[NSString stringWithFormat:@"✅ 会员身份拿到 %lu 个应用密钥（无需后台账号）", (unsigned long)apps.count]];
+        NSInteger pick = 0;
+        for (NSInteger i = 0; i < (NSInteger)apps.count; i++) {
+            NSString *nm = [NSString stringWithFormat:@"%@", apps[i][@"name"] ?: @""];
+            if ([nm isEqualToString:@"ipa"]) { pick = i; break; }
+        }
+        [weak pickAppAtIndex:pick];
+        NSString *lic = [extra[@"license"] isKindOfClass:[NSString class]] ? extra[@"license"] : @"";
+        NSString *cur = [weak.authCodeField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (cur.length == 0 && lic.length) {
+            weak.authCodeField.text = lic;
+            [[NSUserDefaults standardUserDefaults] setObject:lic forKey:kStoredAuthCodeKey];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            [weak log:[NSString stringWithFormat:@"🔑 已自动带入站点授权码：%@", lic]];
+        }
+    }];
+}
+
+#pragma mark - 连接后台（后台账号登录，可选）
 - (void)connectServer {
     [self.view endEditing:YES];
     if (self.serverField.text.length == 0) { [self log:@"⚠️ 请先填写服务器地址"]; return; }
     [self saveServerAndUser];
-    [self log:@"连接后台…"];
+    NSString *pw = [self.passField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (pw.length == 0) { [self loadAppsAsMember]; return; }
+    [self log:@"用后台账号登录…"];
     self.connectBtn.enabled = NO;
     __weak typeof(self) weak = self;
     [ServerAPI loginToServer:self.serverField.text

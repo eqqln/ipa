@@ -93,7 +93,7 @@
     tip.numberOfLines = 0;
     tip.font = [UIFont systemFontOfSize:12.5];
     tip.textColor = [UIColor darkGrayColor];
-    tip.text = @"套餐与插件权限：\n• 免费版：添加授权码、去广告、滑动返回、超级防闪退\n• VIP 会员：再加应用锁、防调试、授权防封\n• SVIP 会员 / 超级会员：解锁品牌信息替换（BrandKit），全部插件可用\n\n购买或升级套餐：浏览器打开 https://ipa.shengka.net/space 登录同一账号下单，支付后回到这里点开账号页即自动同步。";
+    tip.text = @"插件权限：\n• 注册会员（免费）：全部插件直接可用 —— 添加授权码、去广告、滑动返回、超级防闪退、应用锁、防调试、授权防封、品牌信息替换\n• 登录后自动拉取应用密钥并带入站点授权码，不需要后台管理员账号\n\n购买或升级套餐（更多生成次数 / 免授权功能）：浏览器打开 https://ipa.shengka.net/space 登录同一账号下单，支付后回到这里点开账号页即自动同步。";
     [self.view addSubview:tip];
 }
 

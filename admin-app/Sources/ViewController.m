@@ -1,7 +1,8 @@
 #import "ViewController.h"
 #import <WebKit/WebKit.h>
 
-// ipa.shengka.net 后台入口：/admin 由 index.php 映射到新管理后台 SPA
+// ipa.shengka.net：前台会员空间（注册/登录/会员中心） + 后台管理 SPA，一键切换
+static NSString * const kFrontURL = @"https://ipa.shengka.net/space.html";
 static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 
 @interface ViewController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate>
@@ -10,6 +11,8 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 @property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *backBtn;
+@property (nonatomic, strong) UIButton *modeBtn;
+@property (nonatomic, assign) BOOL frontMode;
 @property (nonatomic, assign) BOOL didLoadError;
 @end
 
@@ -18,6 +21,7 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1.0];
+    self.frontMode = YES;   /* 默认进前台：会员注册/登录直接用 */
     [self buildTopBar];
     [self buildWebView];
 }
@@ -75,7 +79,17 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
     [more addTarget:self action:@selector(showMenu) forControlEvents:UIControlEventTouchUpInside];
     [bar addSubview:more];
 
-    NSDictionary *views = @{@"back":back, @"title":title, @"refresh":refresh, @"more":more};
+    // 前台 / 后台切换
+    UIButton *mode = [UIButton buttonWithType:UIButtonTypeSystem];
+    mode.translatesAutoresizingMaskIntoConstraints = NO;
+    [mode setTitle:@"切后台" forState:UIControlStateNormal];
+    mode.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    [mode setTitleColor:[UIColor colorWithRed:0.20 green:0.45 blue:0.95 alpha:1.0] forState:UIControlStateNormal];
+    [mode addTarget:self action:@selector(toggleMode) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:mode];
+    self.modeBtn = mode;
+
+    NSDictionary *views = @{@"back":back, @"title":title, @"refresh":refresh, @"more":more, @"mode":mode};
     [NSLayoutConstraint activateConstraints:@[
         [bar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
@@ -91,10 +105,17 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
         [title.centerYAnchor constraintEqualToAnchor:back.centerYAnchor],
         [title.leadingAnchor constraintGreaterThanOrEqualToAnchor:back.trailingAnchor constant:4],
 
-        [refresh.trailingAnchor constraintEqualToAnchor:more.leadingAnchor constant:-4],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:mode.leadingAnchor constant:-4],
+
+        [refresh.trailingAnchor constraintEqualToAnchor:mode.leadingAnchor constant:-2],
         [refresh.centerYAnchor constraintEqualToAnchor:back.centerYAnchor],
         [refresh.widthAnchor constraintEqualToConstant:40],
         [refresh.heightAnchor constraintEqualToConstant:40],
+
+        [mode.trailingAnchor constraintEqualToAnchor:more.leadingAnchor constant:-4],
+        [mode.centerYAnchor constraintEqualToAnchor:back.centerYAnchor],
+        [mode.widthAnchor constraintEqualToConstant:64],
+        [mode.heightAnchor constraintEqualToConstant:40],
 
         [more.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-8],
         [more.centerYAnchor constraintEqualToAnchor:back.centerYAnchor],
@@ -185,9 +206,24 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
     [self loadHome];
 }
 
+- (NSString *)homeURLString {
+    return self.frontMode ? kFrontURL : kAdminURL;
+}
+
+- (void)refreshModeUI {
+    self.titleLabel.text = self.frontMode ? @"前台会员" : @"后台管理";
+    [self.modeBtn setTitle:(self.frontMode ? @"切后台" : @"切前台") forState:UIControlStateNormal];
+}
+
+- (void)toggleMode {
+    self.frontMode = !self.frontMode;
+    [self refreshModeUI];
+    [self loadHome];
+}
+
 - (void)loadHome {
     self.didLoadError = NO;
-    NSURL *url = [NSURL URLWithString:kAdminURL];
+    NSURL *url = [NSURL URLWithString:[self homeURLString]];
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:30];
     [self.webView loadRequest:req];
 }
@@ -208,10 +244,13 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 
 #pragma mark - 菜单
 - (void)showMenu {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"授权中心" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"极跃授权" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
 
     [sheet addAction:[UIAlertAction actionWithTitle:@"🏠 回到首页" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [self loadHome];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:(self.frontMode ? @"➡️ 切到后台管理" : @"⬅️ 切到前台会员") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        [self toggleMode];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"↻ 刷新页面" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         [self reloadPage];
@@ -220,7 +259,7 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
         [self clearCache];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"🌐 用浏览器打开" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        [self openExternally:[NSURL URLWithString:kAdminURL]];
+        [self openExternally:[NSURL URLWithString:[self homeURLString]]];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
 
@@ -237,7 +276,7 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
     NSDate *since = [NSDate dateWithTimeIntervalSince1970:0];
     [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:types modifiedSince:since completionHandler:^{
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kAdminURL]]];
+            [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[self homeURLString]]]];
         });
     }];
 }
@@ -266,7 +305,7 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [self.progress setHidden:YES];
     [self.webView.scrollView.refreshControl endRefreshing];
-    self.titleLabel.text = @"授权中心";
+    [self refreshModeUI];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -291,7 +330,7 @@ static NSString * const kAdminURL = @"https://ipa.shengka.net/admin";
         ".t{font-size:48px}p{color:#888;font-size:14px}</style></head><body>"
         "<div class='t'>📡</div><h3>无法连接服务器</h3><p>%@</p>"
         "<div class='b' onclick='location.href=\"%@\"'>点击重试</div></body></html>",
-        [self esc:[error localizedDescription]], kAdminURL];
+        [self esc:[error localizedDescription]], [self homeURLString]];
     [self.webView loadHTMLString:html baseURL:nil];
 }
 

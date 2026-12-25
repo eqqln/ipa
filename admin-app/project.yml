@@ -28,7 +28,7 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: "极跃IPA后台"
+        CFBundleDisplayName: "极跃授权"
         CFBundleName: "AdminConsole"
         CFBundleIdentifier: "com.ipashell.admin"
         NSAppTransportSecurity:

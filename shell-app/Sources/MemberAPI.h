@@ -28,7 +28,7 @@ extern NSString * const kMemberDidChangeNotification;
 @property (nonatomic, copy, readonly) NSString *token;         /* ipa_member_sess 会话值 */
 @property (nonatomic, copy, readonly) NSString *lastUsername;
 
-/* 套餐 → 可用插件：免费(0) 基础四件；VIP(1) 加应用锁/防调试/授权防封；SVIP(2) 加品牌替换；超级(3) 全开 */
+/* 可用插件：注册会员（免费）即可使用全部插件，与网页版插件中心一致 */
 + (NSArray<NSString *> *)allowedKeysForLevel:(NSInteger)level;
 + (NSString *)planTitleForLevel:(NSInteger)level;
 - (BOOL)isPluginAllowed:(NSString *)pluginKey;
@@ -41,5 +41,8 @@ extern NSString * const kMemberDidChangeNotification;
        completion:(void (^)(BOOL ok, NSString *msg))completion;
 - (void)refreshProfile:(void (^)(BOOL ok, NSString *msg))completion;
 - (void)logout;
+
+/* 前台会员获取可注入的应用凭据（GET /api/plugin/apps）：apps + 站点授权码 */
+- (void)fetchAppsWithCompletion:(void (^)(BOOL ok, NSArray *apps, NSDictionary *extra, NSString *msg))completion;
 
 @end

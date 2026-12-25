@@ -52,10 +52,9 @@ static NSString * const kCookieName = @"ipa_member_sess";
 #pragma mark - 套餐规则
 
 + (NSArray<NSString *> *)allowedKeysForLevel:(NSInteger)level {
-    NSMutableArray *a = [NSMutableArray arrayWithArray:@[@"verify", @"adblock", @"swipeback", @"anticrash"]];
-    if (level >= 1) [a addObjectsFromArray:@[@"applock", @"antidebug", @"authguard"]];
-    if (level >= 2) [a addObject:@"brandkit"];
-    return a;
+    /* 注册会员即可使用全部 7 个插件（与网页版插件中心一致），套餐权益体现在会员空间 */
+    (void)level;
+    return @[@"verify", @"adblock", @"swipeback", @"anticrash", @"applock", @"antidebug", @"authguard", @"brandkit"];
 }
 
 + (NSString *)planTitleForLevel:(NSInteger)level {
@@ -201,6 +200,27 @@ static NSString * const kCookieName = @"ipa_member_sess";
         if ([json[@"code"] integerValue] != 0) { if (completion) completion(NO, json[@"msg"] ?: @"获取会员信息失败"); return; }
         [self applyMemberJson:json[@"data"]];
         if (completion) completion(YES, @"已同步会员信息");
+    }];
+}
+
+- (void)fetchAppsWithCompletion:(void (^)(BOOL ok, NSArray *apps, NSDictionary *extra, NSString *msg))completion {
+    if (self.token.length == 0) {
+        if (completion) completion(NO, nil, nil, @"请先登录会员账号");
+        return;
+    }
+    [self getPath:@"/api/plugin/apps" completion:^(NSInteger status, NSDictionary *json, NSError *err) {
+        if (err) { if (completion) completion(NO, nil, nil, @"网络错误，请检查网络后重试"); return; }
+        if (status == 401 || [json[@"code"] integerValue] == 401) {
+            if (completion) completion(NO, nil, nil, json[@"msg"] ?: @"登录已过期，请重新登录");
+            return;
+        }
+        if ([json[@"code"] integerValue] != 0) {
+            if (completion) completion(NO, nil, nil, json[@"msg"] ?: @"获取应用列表失败");
+            return;
+        }
+        NSDictionary *d = [json[@"data"] isKindOfClass:[NSDictionary class]] ? json[@"data"] : @{};
+        NSArray *apps = [d[@"apps"] isKindOfClass:[NSArray class]] ? d[@"apps"] : @[];
+        if (completion) completion(YES, apps, d, nil);
     }];
 }
 
