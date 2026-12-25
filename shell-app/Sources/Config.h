@@ -28,6 +28,9 @@ static NSString * const kStoredPluginsKey      = @"shell.plugins";
 static NSString * const kStoredAuthCodeKey     = @"shell.authcode";
 static NSString * const kStoredPluginCfgKey    = @"shell.plugincfg";
 
+// 管理员通道口令：在壳 App 主界面点「🔑 管理员通道」输入后展开后台登录界面
+static NSString * const kAdminPassphrase       = @"JY-ADMIN-8888";
+
 // ============================================================
 //  配置加密：把 ServerURL / AppKey / AppSecret 以密文写入 plist，
 //  解包只能看到 e:BASE64 密文，明文网址不再裸露。
