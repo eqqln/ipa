@@ -162,7 +162,23 @@ NSString *ALFormatDuration(double seconds) {
 
 - (BOOL)hasPasscode {
     if ([self hasExternalLock]) return YES;
-    return [self storedHash].length > 0;
+    NSString *hash = [self storedHash];
+    if (hash.length == 0) return NO;
+    /* 关键：Keychain 里的哈希能跨卸载存活，盐却存在 App 沙盒的 UserDefaults 里，
+     * 卸载/重装或覆盖安装换包时盐会被清掉。盐丢了就再也算不出同一个哈希，
+     * 这时若仍判为「已设密」就会一直停在「请输入密码」而且永远密码错误 —— 死锁。
+     * 因此哈希与盐必须同时在，缺盐就清掉残留哈希，回到首次设密流程。 */
+    NSString *salt = [self.ud stringForKey:kALKeySalt];
+    if (salt.length == 0) {
+        AL_LOG(@"残留哈希无盐（跨卸载残留），清理后重新走首次设密");
+        [self kcDelete];
+        [self.ud removeObjectForKey:kALKeyHash];
+        [self.ud removeObjectForKey:kALKeyLength];
+        [self.ud setBool:NO forKey:kALKeyInited];
+        [self.ud synchronize];
+        return NO;
+    }
+    return YES;
 }
 
 - (void)markInited {
