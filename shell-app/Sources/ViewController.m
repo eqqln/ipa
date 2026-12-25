@@ -192,7 +192,7 @@
         return;
     }
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 管理员通道"
-                                                                message:@"输入管理员口令，展开后台登录界面（服务器 / 后台账号 / 后台密码 / 获取全部应用）"
+                                                                message:@"输入管理员口令，展开后台登录界面（服务器 / 后台账号 / 后台密码 / 获取全部应用）。口令以网站后台「管理员口令」页面设置为准，默认 JY-ADMIN-8888"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"管理员口令";
@@ -205,14 +205,32 @@
     [ac addAction:[UIAlertAction actionWithTitle:@"解锁" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         NSString *pw = [ac.textFields.firstObject.text
                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([pw isEqualToString:kAdminPassphrase]) {
-            ws.showAdmin = YES;
-            [ws refreshMemberUI];
-            [ws relayout];
-            [ws log:@"🔓 管理员通道已解锁：填后台账号 / 后台密码后可登录后台并拉取全部应用（管理员全部插件可用）"];
-        } else {
-            [ws log:@"❌ 管理员口令不正确"];
-        }
+        if (pw.length == 0) { [ws log:@"❌ 请输入管理员口令"]; return; }
+        [ws log:@"⏳ 正在向服务器校验管理员口令…"];
+        MemberAPI *ma = [MemberAPI shared];
+        ma.server = [ws currentServer];
+        [ma verifyAdminPass:pw completion:^(BOOL ok, BOOL reachable) {
+            if (!reachable) {
+                /* 服务器不可达：回退内置默认口令，离线也能解锁 */
+                if ([pw isEqualToString:kAdminPassphrase]) {
+                    ws.showAdmin = YES;
+                    [ws refreshMemberUI];
+                    [ws relayout];
+                    [ws log:@"🔓 管理员通道已解锁（网络不可达，已用内置默认口令校验）"];
+                } else {
+                    [ws log:@"❌ 管理员口令不正确（网络不可达，仅内置默认口令可离线解锁）"];
+                }
+                return;
+            }
+            if (ok) {
+                ws.showAdmin = YES;
+                [ws refreshMemberUI];
+                [ws relayout];
+                [ws log:@"🔓 管理员通道已解锁：填后台账号 / 后台密码后可登录后台并拉取全部应用（管理员全部插件可用）"];
+            } else {
+                [ws log:@"❌ 管理员口令不正确（可在网站后台「管理员口令」页面查看 / 一键生成 / 重置）"];
+            }
+        }];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

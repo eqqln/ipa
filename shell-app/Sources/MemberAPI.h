@@ -46,4 +46,7 @@ extern NSString * const kMemberDidChangeNotification;
 /* 前台会员获取可注入的应用凭据（GET /api/plugin/apps）：apps + 站点授权码 */
 - (void)fetchAppsWithCompletion:(void (^)(BOOL ok, NSArray *apps, NSDictionary *extra, NSString *msg))completion;
 
+/* 管理员通道口令校验（POST /api/plugin/adminkey/verify）：后台「管理员口令」页可一键生成/修改/删除，实时生效 */
+- (void)verifyAdminPass:(NSString *)pass completion:(void (^)(BOOL ok, BOOL reachable))completion;
+
 @end

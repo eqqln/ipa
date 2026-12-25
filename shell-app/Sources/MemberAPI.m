@@ -239,6 +239,17 @@ static NSString * const kCookieName = @"ipa_member_sess";
     }];
 }
 
+- (void)verifyAdminPass:(NSString *)pass completion:(void (^)(BOOL ok, BOOL reachable))completion {
+    NSString *p = [pass stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (p.length == 0) { if (completion) completion(NO, YES); return; }
+    [self postPath:@"/api/plugin/adminkey/verify" body:@{@"pass": p} completion:^(NSInteger status, NSDictionary *json, NSString *setCookie, NSError *err) {
+        if (err) { if (completion) completion(NO, NO); return; }   /* 网络不可达，交给调用方回退内置默认口令 */
+        NSDictionary *d = [json isKindOfClass:[NSDictionary class]] && [json[@"data"] isKindOfClass:[NSDictionary class]] ? json[@"data"] : nil;
+        if (!d || d[@"ok"] == nil) { if (completion) completion(NO, NO); return; }
+        if (completion) completion([d[@"ok"] boolValue], YES);
+    }];
+}
+
 - (void)logout {
     /* 通知服务端清 Cookie，本地立刻清状态 */
     if (self.token.length) {
