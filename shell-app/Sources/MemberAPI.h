@@ -17,6 +17,7 @@ extern NSString * const kMemberDidChangeNotification;
 @property (nonatomic, copy)   NSString *expireText;     /* 2027-01-01 12:00 或 永久 */
 @property (nonatomic, assign) BOOL expired;
 @property (nonatomic, copy)   NSArray<NSString *> *capabilityNames;
+@property (nonatomic, copy)   NSArray<NSString *> *allowedPlugins;   /* 服务端按套餐下发的可用插件 key */
 @end
 
 @interface MemberAPI : NSObject
@@ -28,7 +29,7 @@ extern NSString * const kMemberDidChangeNotification;
 @property (nonatomic, copy, readonly) NSString *token;         /* ipa_member_sess 会话值 */
 @property (nonatomic, copy, readonly) NSString *lastUsername;
 
-/* 可用插件：注册会员（免费）即可使用全部插件，与网页版插件中心一致 */
+/* 可用插件：任意注册用户（普通会员/免费）即可添加全部插件；套餐决定可自定义/免授权范围 */
 + (NSArray<NSString *> *)allowedKeysForLevel:(NSInteger)level;
 + (NSString *)planTitleForLevel:(NSInteger)level;
 - (BOOL)isPluginAllowed:(NSString *)pluginKey;

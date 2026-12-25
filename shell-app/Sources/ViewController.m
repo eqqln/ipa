@@ -18,6 +18,7 @@
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UILabel *memberLabel;
 @property (nonatomic, strong) UIButton *accountBtn;
+@property (nonatomic, strong) UIButton *portalBtn;
 @property (nonatomic, strong) UIButton *brandBtn;
 @property (nonatomic, strong) UITextField *serverField;
 @property (nonatomic, strong) UITextField *userField;
@@ -179,7 +180,7 @@
 
     UILabel *tip = [UILabel new];
     tip.frame = CGRectMake(pad, y, W - 2 * pad, 44);
-    tip.text = @"内置 7 个插件。选一个 IPA，勾选要加的插件，一键注入并导出成品（导入全能签重签安装）";
+    tip.text = @"内置 7 个插件。任意用户免费注册登录后即可勾选插件注入（套餐决定可自定义配置 / 免授权范围）。选 IPA → 勾插件 → 一键注入并导出成品";
     tip.font = [UIFont systemFontOfSize:13];
     tip.textColor = [UIColor darkGrayColor];
     tip.numberOfLines = 0;
@@ -197,6 +198,11 @@
     self.accountBtn = [self makeButtonTitle:@"👤 会员登录 / 免费注册 / 查看套餐" y:&y W:W pad:pad color:[UIColor colorWithRed:0.20 green:0.30 blue:0.55 alpha:1]];
     [self.accountBtn addTarget:self action:@selector(openAccount) forControlEvents:UIControlEventTouchUpInside];
 
+    self.portalBtn = [self makeButtonTitle:@"🌐 前台会员中心（注册 / 登录 / 套餐 / 插件工具）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.12 green:0.45 blue:0.42 alpha:1]];
+    self.portalBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    self.portalBtn.titleLabel.minimumScaleFactor = 0.75;
+    [self.portalBtn addTarget:self action:@selector(openMemberPortal) forControlEvents:UIControlEventTouchUpInside];
+
     self.brandBtn = [self makeButtonTitle:@"🏷 品牌信息替换设置（BrandKit：域名 / 品牌 / 显示名）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.35 green:0.30 blue:0.60 alpha:1]];
     self.brandBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
     self.brandBtn.titleLabel.minimumScaleFactor = 0.75;
@@ -204,11 +210,11 @@
 
     // 服务器配置区
     self.serverField = [self makeFieldAtY:&y W:W pad:pad placeholder:@"验证服务器地址 https://ipa.shengka.net"];
-    self.userField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台账号（普通会员留空，已免填）"];
-    self.passField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台密码（普通会员留空，已免填）"];
+    self.userField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台账号（管理员可选，普通用户留空）"];
+    self.passField   = [self makeFieldAtY:&y W:W pad:pad placeholder:@"后台密码（管理员可选，普通用户留空）"];
     self.passField.secureTextEntry = YES;
 
-    self.connectBtn = [self makeButtonTitle:@"① 连接后台 / 获取应用" y:&y W:W pad:pad color:[UIColor colorWithRed:0.15 green:0.42 blue:0.85 alpha:1]];
+    self.connectBtn = [self makeButtonTitle:@"① 获取应用密钥（登录会员自动，无需管理员）" y:&y W:W pad:pad color:[UIColor colorWithRed:0.15 green:0.42 blue:0.85 alpha:1]];
     [self.connectBtn addTarget:self action:@selector(connectServer) forControlEvents:UIControlEventTouchUpInside];
 
     // 应用选择
@@ -350,7 +356,7 @@
         BOOL allowed = [self pluginAllowed:p[@"key"]];
         NSString *desc = p[@"desc"];
         if (custom) desc = [desc stringByAppendingString:@"  · 已自定义"];
-        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 需更高套餐"];
+        if (!allowed) desc = [desc stringByAppendingString:@"  🔒 请先登录（免费注册）"];
         NSString *t = [NSString stringWithFormat:@"%@ %@\n    %@", mark, p[@"name"], desc];
         [b setTitle:t forState:UIControlStateNormal];
         [b setTitleColor:(sel ? [UIColor colorWithRed:0.08 green:0.32 blue:0.72 alpha:1]
@@ -372,7 +378,7 @@
     NSString *k = all[i][@"key"];
     BOOL now = ![self.pluginOn[k] boolValue];
     if (now && ![self pluginAllowed:k]) {
-        [self log:[NSString stringWithFormat:@"🔒 「%@」需要更高套餐：点上方「👤 会员登录 / 免费注册」，在 ipa.shengka.net 会员空间升级套餐后重新登录即可解锁",
+        [self log:[NSString stringWithFormat:@"🔒 「%@」需要登录后使用：点上方「👤 会员登录 / 免费注册」免费注册一个账号即可，任意注册用户都能添加插件",
                    all[i][@"name"]]];
         return;
     }
@@ -548,6 +554,15 @@
     });
 }
 
+#pragma mark - 打开前台会员中心（网页版：注册 / 登录 / 套餐 / 插件工具）
+- (void)openMemberPortal {
+    NSString *base = [self currentServer];
+    NSString *urlStr = [base stringByAppendingString:@"/space.html"];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (url) [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+    [self log:[@"🌐 正在打开前台会员中心：" stringByAppendingString:urlStr]];
+}
+
 #pragma mark - 会员前台获取应用（无需后台账号）
 - (void)loadAppsAsMember {
     MemberAPI *ma = [MemberAPI shared];
@@ -584,12 +599,16 @@
     }];
 }
 
-#pragma mark - 连接后台（后台账号登录，可选）
+#pragma mark - 连接（普通用户优先：已登录会员直接走会员接口，免管理员账号）
 - (void)connectServer {
     [self.view endEditing:YES];
     if (self.serverField.text.length == 0) { [self log:@"⚠️ 请先填写服务器地址"]; return; }
     [self saveServerAndUser];
+    MemberAPI *ma0 = [MemberAPI shared];
+    ma0.server = [self currentServer];
     NSString *pw = [self.passField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    /* 只要会员已登录，就一律用会员身份（任何注册用户都能拿应用密钥+插件权限） */
+    if (ma0.profile.loggedIn) { self.apps = nil; [self loadAppsAsMember]; return; }
     if (pw.length == 0) { [self loadAppsAsMember]; return; }
     [self log:@"用后台账号登录…"];
     self.connectBtn.enabled = NO;
@@ -696,7 +715,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     MemberAPI *ma = [MemberAPI shared];
     ma.server = [self currentServer];
     if (!ma.profile.loggedIn) {
-        [self log:@"🔒 请先点「👤 会员登录 / 免费注册」登录会员账号：免费版即可注入基础插件，VIP / SVIP 解锁全部插件"];
+        [self log:@"🔒 请先点「👤 会员登录 / 免费注册」免费注册 / 登录会员账号：任意注册用户都能添加全部插件，套餐只影响自定义配置与免授权范围"];
         return;
     }
 
@@ -705,8 +724,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     for (NSDictionary *p in all) {
         if (![self.pluginOn[p[@"key"]] boolValue]) continue;
         if (![self pluginAllowed:p[@"key"]]) {
-            [self log:[NSString stringWithFormat:@"🔒 当前套餐（%@）不含插件「%@」，请在会员空间升级套餐后重新登录",
-                       ma.profile.levelName ?: @"免费版", p[@"name"]]];
+            [self log:[NSString stringWithFormat:@"🔒 插件「%@」未对你开放（当前账号：%@），请点「👤 会员登录 / 免费注册」重新登录或不勾选它",
+                       p[@"name"], ma.profile.levelName ?: @"普通会员"]];
             return;
         }
         NSMutableDictionary *m = [p mutableCopy];

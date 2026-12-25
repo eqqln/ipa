@@ -14,6 +14,7 @@
 @property (nonatomic, strong) UIButton *loginBtn;
 @property (nonatomic, strong) UIButton *registerBtn;
 @property (nonatomic, strong) UIButton *logoutBtn;
+@property (nonatomic, strong) UIButton *portalBtn;
 @end
 
 @implementation AccountViewController
@@ -89,11 +90,16 @@
     [self.logoutBtn addTarget:self action:@selector(logoutTapped) forControlEvents:UIControlEventTouchUpInside];
     y += 54;
 
+    self.portalBtn = [self button:@"🌐 打开前台会员中心（注册/登录/套餐/插件）" color:[UIColor colorWithRed:0.12 green:0.45 blue:0.42 alpha:1]];
+    self.portalBtn.frame = CGRectMake(16, y, W - 32, 42);
+    [self.portalBtn addTarget:self action:@selector(openPortal) forControlEvents:UIControlEventTouchUpInside];
+    y += 54;
+
     UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 150)];
     tip.numberOfLines = 0;
     tip.font = [UIFont systemFontOfSize:12.5];
     tip.textColor = [UIColor darkGrayColor];
-    tip.text = @"插件权限：\n• 注册会员（免费）：全部插件直接可用 —— 添加授权码、去广告、滑动返回、超级防闪退、应用锁、防调试、授权防封、品牌信息替换\n• 登录后自动拉取应用密钥并带入站点授权码，不需要后台管理员账号\n\n购买或升级套餐（更多生成次数 / 免授权功能）：浏览器打开 https://ipa.shengka.net/space 登录同一账号下单，支付后回到这里点开账号页即自动同步。";
+    tip.text = @"插件权限（按账号套餐）：\n• 普通会员（免费注册即得）：全部插件都能添加 —— 添加授权码、去广告、滑动返回、超级防闪退、应用锁、防调试、授权防封、品牌信息替换\n• VIP / SVIP / 超级会员：在套餐内可自定义插件配置、指定功能免授权、更多生成次数\n• 登录后自动拉取应用密钥并带入站点授权码，不需要后台管理员账号\n\n套餐与生成次数：点下面「🌐 打开前台会员中心」或在浏览器打开 https://ipa.shengka.net/space.html 登录同一账号下单，支付后回到这里点开账号页即自动同步。";
     [self.view addSubview:tip];
 }
 
@@ -134,7 +140,7 @@
         self.userField.text = p.username;
     } else {
         self.statusLabel.text = @"未登录（游客）";
-        self.planLabel.text = @"登录后可注入插件，免费注册即享基础插件";
+        self.planLabel.text = @"任意注册用户可添加全部插件（按套餐给自定义 / 免授权权益）";
         self.detailLabel.text = @"";
         self.logoutBtn.hidden = YES;
     }
@@ -183,6 +189,13 @@
 - (void)logoutTapped {
     [[MemberAPI shared] logout];
     [self refresh];
+}
+
+- (void)openPortal {
+    NSString *base = [MemberAPI shared].server ?: @"https://ipa.shengka.net";
+    NSString *urlStr = [base stringByAppendingString:@"/space.html"];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (url) [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
 }
 
 @end

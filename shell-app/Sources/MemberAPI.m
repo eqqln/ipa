@@ -14,6 +14,7 @@ static NSString * const kCookieName = @"ipa_member_sess";
 - (instancetype)init {
     if ((self = [super init])) {
         _capabilityNames = @[];
+        _allowedPlugins = @[];
         _levelName = @"未登录";
         _expireText = @"—";
     }
@@ -52,7 +53,7 @@ static NSString * const kCookieName = @"ipa_member_sess";
 #pragma mark - 套餐规则
 
 + (NSArray<NSString *> *)allowedKeysForLevel:(NSInteger)level {
-    /* 注册会员即可使用全部 7 个插件（与网页版插件中心一致），套餐权益体现在会员空间 */
+    /* 任意注册用户（普通会员 level 0 起）都可以添加全部插件；套餐只影响可自定义配置与免授权范围 */
     (void)level;
     return @[@"verify", @"adblock", @"swipeback", @"anticrash", @"applock", @"antidebug", @"authguard", @"brandkit"];
 }
@@ -67,7 +68,9 @@ static NSString * const kCookieName = @"ipa_member_sess";
 }
 
 - (BOOL)isPluginAllowed:(NSString *)pluginKey {
-    if (!self.profile.loggedIn) return NO;
+    if (!self.profile.loggedIn) return NO;   /* 任何已登录用户（含免费注册）都能添加插件 */
+    NSArray *srv = self.profile.allowedPlugins;
+    if ([srv isKindOfClass:[NSArray class]] && srv.count > 0) return [srv containsObject:pluginKey];
     return [[MemberAPI allowedKeysForLevel:self.profile.level] containsObject:pluginKey];
 }
 
@@ -220,6 +223,17 @@ static NSString * const kCookieName = @"ipa_member_sess";
         }
         NSDictionary *d = [json[@"data"] isKindOfClass:[NSDictionary class]] ? json[@"data"] : @{};
         NSArray *apps = [d[@"apps"] isKindOfClass:[NSArray class]] ? d[@"apps"] : @[];
+        /* 服务端按账号套餐下发可用插件清单，会员本地直接用 */
+        if ([d[@"allowed_plugins"] isKindOfClass:[NSArray class]] && [(NSArray *)d[@"allowed_plugins"] count] > 0) {
+            self.profile.allowedPlugins = (NSArray<NSString *> *)d[@"allowed_plugins"];
+        } else {
+            self.profile.allowedPlugins = [MemberAPI allowedKeysForLevel:self.profile.level];
+        }
+        if ([d[@"level_name"] isKindOfClass:[NSString class]] && [(NSString *)d[@"level_name"] length] > 0) {
+            self.profile.levelName = (NSString *)d[@"level_name"];
+        }
+        if (d[@"level"] != nil) self.profile.level = [d[@"level"] integerValue];
+        [[NSNotificationCenter defaultCenter] postNotificationName:kMemberDidChangeNotification object:nil];
         if (completion) completion(YES, apps, d, nil);
     }];
 }
