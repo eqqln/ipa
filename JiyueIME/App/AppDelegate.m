@@ -2,6 +2,8 @@
 #import "ViewController.h"
 #import "IMEStore.h"
 #import "IMEVoice.h"
+#import <AVFoundation/AVFoundation.h>
+#import <Speech/Speech.h>
 
 @implementation AppDelegate
 
@@ -10,6 +12,11 @@
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[ViewController new]];
     self.window.backgroundColor = [UIColor systemBackgroundColor];
     [self.window makeKeyAndVisible];
+    // 在宿主 App 里一次性申请麦克风与语音识别授权：
+    // 键盘扩展自己弹不出系统授权框，扩展会继承宿主 App 的授权结果
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [IMEVoiceRecorder requestPermissionsInHostApp];
+    });
     return YES;
 }
 

@@ -45,6 +45,29 @@ static NSString *imeVoiceErrorMessage(NSError *error) {
 
 @implementation IMEVoiceRecorder
 
++ (BOOL)permissionsGranted {
+    if ([SFSpeechRecognizer authorizationStatus] != SFSpeechRecognizerAuthorizationStatusAuthorized) return NO;
+    if ([[AVAudioSession sharedInstance] recordPermission] != AVAudioSessionRecordPermissionGranted) return NO;
+    return YES;
+}
+
++ (void)requestPermissionsInHostApp {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    void (^askSpeech)(void) = ^{
+        [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus st) {
+            NSLog(@"[JiyueIME] 语音识别授权：%ld", (long)st);
+        }];
+    };
+    if ([session respondsToSelector:@selector(requestRecordPermission:)]) {
+        [session requestRecordPermission:^(BOOL granted) {
+            NSLog(@"[JiyueIME] 麦克风授权：%@", granted ? @"YES" : @"NO");
+            dispatch_async(dispatch_get_main_queue(), ^{ askSpeech(); });
+        }];
+    } else {
+        askSpeech();
+    }
+}
+
 + (instancetype)shared {
     static IMEVoiceRecorder *inst = nil;
     static dispatch_once_t once;

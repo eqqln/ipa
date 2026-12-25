@@ -89,6 +89,7 @@ static const int kIMEDisplaySyllableCount = sizeof(kIMEDisplaySyllables) / sizeo
 /// 二元搭配哈希表（prev + 0x1F + next → weight），解码与组词时 O(1) 查语境概率
 @property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *bigramMap;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *wordPinyin;
+@property (nonatomic, strong) NSArray<NSString *> *phraseWordsByFreq;
 @property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysFull;
 @property (nonatomic, strong) NSMutableSet<NSString *> *syllableKeysT9;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *syllableWeightFull;
@@ -415,6 +416,23 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         NSNumber *old = handFreq[w];
         if (!old || self.builtin[i].freq > old.intValue) handFreq[w] = @(self.builtin[i].freq);
     }
+    {
+        NSMutableArray<NSNumber *> *idx = [NSMutableArray arrayWithCapacity:(NSUInteger)pCount];
+        for (int i = 0; i < pCount; i++) [idx addObject:@(i)];
+        [idx sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            int fa = kIMEPhrases[a.intValue].freq, fb = kIMEPhrases[b.intValue].freq;
+            if (fa > fb) return NSOrderedAscending;
+            if (fa < fb) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        NSMutableArray<NSString *> *pw = [NSMutableArray arrayWithCapacity:(NSUInteger)pCount];
+        for (NSNumber *ix in idx) {
+            const char *w = kIMEPhrases[ix.intValue].word;
+            if (w && w[0]) [pw addObject:[NSString stringWithUTF8String:w]];
+        }
+        _phraseWordsByFreq = [pw copy];
+    }
+
     NSArray<NSString *> *handSorted = [handFreq.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         int fa = handFreq[a].intValue, fb = handFreq[b].intValue;
         if (fa > fb) return NSOrderedAscending;
@@ -863,6 +881,17 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         }
         if (!found) break;
     }
+    // 末尾还有半截音节（九键 644 = 64(ni) + 4 未定）：用当前候选词的字母补上，
+    // 九键打 644、候选第一是「你好」→ 顶栏显示 nih；26 键本来就是字母，直接补
+    if (pos < raw.length && preferred.length) {
+        NSString *flat = [[preferred stringByReplacingOccurrencesOfString:@"'" withString:@""]
+                          stringByReplacingOccurrencesOfString:@" " withString:@""];
+        NSString *pkey = t9Mode ? imeT9OfPinyin(flat) : flat;
+        if (pkey.length >= raw.length &&
+            [[pkey substringToIndex:raw.length] isEqualToString:raw]) {
+            [out appendString:[flat substringWithRange:NSMakeRange(pos, raw.length - pos)]];
+        }
+    }
     return [out copy] ?: @"";
 }
 
@@ -1035,17 +1064,8 @@ static NSArray<NSString *> *imeLatinTokenList(void) {
         [out addObject:rec.text];
         if (out.count >= limit) return out;
     }
-    // 内置高频对话短语按词频排序
-    NSMutableArray<NSDictionary *> *ranked = [NSMutableArray arrayWithCapacity:kIMEPhraseCount];
-    for (int i = 0; i < kIMEPhraseCount; i++) {
-        [ranked addObject:@{@"w": [NSString stringWithUTF8String:kIMEPhrases[i].word],
-                            @"f": @(kIMEPhrases[i].freq)}];
-    }
-    [ranked sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [a[@"f"] compare:b[@"f"]];
-    }];
-    for (NSDictionary *d in ranked) {
-        NSString *w = d[@"w"];
+    // 内置短语按词频从高到低（启动时预排序一次，这里 O(1) 取用）
+    for (NSString *w in self.phraseWordsByFreq) {
         if (w.length == 0 || [seen containsObject:w]) continue;
         [seen addObject:w];
         [out addObject:w];

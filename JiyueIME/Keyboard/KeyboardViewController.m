@@ -138,6 +138,18 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
         [super viewDidLoad];
         [[IMEDiag shared] logEvent:@"kb_viewDidLoad" info:nil];
         [self buildKeyboardUI];
+        // 手写模板在后台建，建好后自动重跑一次识别（用户已经写的笔画不会丢）
+        __weak typeof(self) weakHW = self;
+        [[NSNotificationCenter defaultCenter] addObserverForName:[IMEHandwritingRecognizer readyNotificationName]
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            KeyboardViewController *ss = weakHW;
+            if (!ss) return;
+            if (ss.mode == IMEKeyboardModeHandwriting && ss.handwritingView.characterStrokes.count > 0) {
+                [ss handwritingChanged];
+            }
+        }];
         [[IMEDiag shared] logEvent:@"kb_UIReady" info:@{@"full_access": self.hasFullAccess ? @YES : @NO}];
         [[IMEDiag shared] report:@"kb_boot" role:@"keyboard"
                            extra:@{@"has_full_access": self.hasFullAccess ? @YES : @NO,
@@ -2422,6 +2434,15 @@ static NSArray<NSDictionary *> *imeSymbolCategories(void) {
 #pragma mark - 语音（键盘内直接识别，不跳转）
 
 - (void)startVoice {
+    // 键盘扩展里弹不出系统授权框：没授权就直接告诉用户去 App 里点一次「允许」
+    if (![IMEVoiceRecorder permissionsGranted]) {
+        self.voiceRecording = NO;
+        [self updateVoiceUI];
+        if (self.voiceStatusLabel) {
+            self.voiceStatusLabel.text = @"请先打开「极跃输入法」App 一次，点「允许」麦克风与语音识别，再回来点开始录音";
+        }
+        return;
+    }
     self.voiceRecording = YES;
     self.voiceText = @"";
     [self updateVoiceUI];

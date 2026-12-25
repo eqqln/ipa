@@ -210,10 +210,26 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
     return self;
 }
 
++ (NSString *)readyNotificationName { return @"IMEHandwritingReady"; }
+
+- (BOOL)isReady { return self.templates.count > 0; }
+
 - (void)warmUp {
     if (self.templates.count) return;
+    static NSLock *warmLock = nil;
+    static BOOL warming = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ warmLock = [NSLock new]; });
+    [warmLock lock];
+    if (warming) { [warmLock unlock]; return; }
+    warming = YES;
+    [warmLock unlock];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [self buildIfNeeded];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:[IMEHandwritingRecognizer readyNotificationName]
+                                                                object:nil];
+        });
     });
 }
 
@@ -286,7 +302,12 @@ static void imeRasterizeStrokes(NSArray<NSArray<NSValue *> *> *strokes, float *i
 
 - (NSArray<NSString *> *)recognizeBitmap:(NSArray<NSNumber *> *)bitmap grid:(NSInteger)grid limit:(NSInteger)limit {
     if (bitmap.count != (NSUInteger)(grid * grid)) return @[];
-    if (self.templates.count == 0) [self buildIfNeeded];
+    // 模板只在后台线程建（引擎预热），识别时绝不阻塞主线程：
+    // 还没建好就先返回空，建好后发通知让键盘自动重跑一次识别，字不会丢
+    if (self.templates.count == 0) {
+        [self warmUp];
+        return @[];
+    }
     NSArray<NSDictionary *> *tpls = self.templates ?: @[];
     NSInteger G = grid, N = G * G;
     float *uInk = (float *)malloc((size_t)N * sizeof(float));

@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) void (^ _Nullable onPartial)(NSString *text);
 @property (nonatomic, copy) void (^ _Nullable onFinish)(NSString *text, NSString * _Nullable errorMsg);
 + (instancetype)shared;
+/// 麦克风 + 语音识别两项系统授权是否都已通过（键盘扩展里弹不出授权框，必须在宿主 App 里先授权）
++ (BOOL)permissionsGranted;
+/// 在宿主 App 里申请麦克风与语音识别授权（App 启动时调用一次，系统框只在这里弹）
++ (void)requestPermissionsInHostApp;
 - (void)start;
 - (void)stop;
 - (void)cancel;
